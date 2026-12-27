@@ -4,6 +4,16 @@ All notable changes to MoonSpec are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow semantic versioning.
 
+## [0.7.0] - 2026-12-27
+
+### Fixed
+
+- Batch searches preprocess and index the library once per invocation.
+- Modified cosine falls back to direct matching unless both precursors are finite and positive.
+- MGF and MSP preserve signed charges. Integer headers and CLI top_k reject fractional and overflowing values. GNPS NAME supplies a missing MGF TITLE.
+- Preprocessing, normalization and similarity ignore invalid peaks. Scaling before summation protects cosine and entropy from intensity overflow.
+- Documented preprocessing differences and GNPS self-retrieval. Added six regression tests and refreshed the browser bundle.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added

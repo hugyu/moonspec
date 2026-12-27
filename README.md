@@ -4,6 +4,9 @@ MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 
 小分子串联质谱的谱图相似度计算与谱库检索，是质谱预测、化合物鉴定等研究反复用到的基础能力，但 MoonBit 生态里目前没有对应的库。MoonSpec 把这块补上：解析 MGF / MSP / mzML 格式谱图、导出 MGF，做峰合并、去噪、过滤与强度归一化，计算余弦相似度、修正余弦相似度、谱熵相似度和 Tanimoto 相似度，并支持按前体 m/z 过滤的 Top-K 谱库检索（含倒排索引加速）。纯计算、无第三方服务依赖，clone 下来即可跑测试和演示。
 
+- [mooncakes 已发布版本 v0.6.0](https://mooncakes.io/docs/hugyu/moonspec) · 当前源码 v0.7.0 · `moon test` 36/36 通过。
+- [GNPS 自检索验证](validation/RESULTS.md)中，500 条谱图全部解析成功。两种检索方法的 Top-1 原谱命中率均为 98.0%，原谱或同名化合物命中率均为 98.4%。查询谱本身也在库中，这些结果不能用来估计未知样品的鉴定准确率。
+
 ## 功能
 
 - **MGF 解析**：`BEGIN IONS` / `END IONS` 块，`TITLE=` / `PEPMASS=` / `CHARGE=` 头部与 `mz intensity` 峰行；未知头部忽略，格式错误返回带行号的 `Err`，不崩溃。
@@ -25,7 +28,8 @@ MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 
 ## 验证与浏览器演示
 
-- [GNPS 验证](validation/RESULTS.md)使用 500 条真实 MS/MS 谱图，解析成功率为 100%。暴力检索与索引检索的首位结果均有 98.0% 命中原始谱图，98.4% 命中原始谱图或同名化合物，平均余弦相似度均为 1.0。每轮 500 条查询的平均耗时分别为 273.76 ms 和 261.68 ms，建索引耗时 60.31 ms。
+- CLI 的 `compare`、`search`、`batch` 和内置演示使用默认预处理（基峰强度的 1% 为阈值，不限峰数，强度开平方）。CLI 的 `entropy`、浏览器演示和 GNPS 验证直接使用解析后的峰。
+- 相似度计算忽略 m/z 或强度非有限、强度为负的峰。修正余弦仅在两个前体 m/z 均为有限正数时使用平移匹配。
 - [浏览器演示](demo/README.md)使用 MoonBit 编译的 JavaScript 在本地比较两条 MGF 谱图，计算余弦、修正余弦和谱熵相似度。
 
 ## 安装
@@ -36,7 +40,7 @@ MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
 ```
 
-作为依赖加入你的模块（发布到 mooncakes 后）：
+作为依赖加入你的模块：
 
 ```bash
 moon add hugyu/moonspec
@@ -138,15 +142,16 @@ pub fn SpectralIndex::search(
 ) -> Array[SearchHit]
 ```
 
-数据类型 `Peak` / `Spectrum` / `SearchHit` 提供 `::new` 构造与字段访问方法（`mz()`、`intensity()`、`title()`、`precursor_mz()`、`charge()`、`peaks()`、`index()`、`score()`）。
+`Peak` 和 `Spectrum` 提供 `::new` 构造方法。`SearchHit` 由检索函数返回。三种类型都提供字段访问方法（`mz()`、`intensity()`、`title()`、`precursor_mz()`、`charge()`、`peaks()`、`index()`、`score()`）。
 
 使用示例：
 
 ```moonbit
 match @moonspec.parse_mgf(mgf_text) {
+  Ok([]) => println("没有谱图")
   Ok(spectra) => {
     let query = @moonspec.preprocess(spectra[0])
-    let library = spectra.map(@moonspec.preprocess)
+    let library = spectra.map(s => @moonspec.preprocess(s))
     let hits = @moonspec.search_library(query, library, top_k=5)
     // hits[0].title(), hits[0].score(), ...
   }
@@ -158,7 +163,7 @@ match @moonspec.parse_mgf(mgf_text) {
 
 `parse_mzml` 读取未带元素前缀、使用内联 `cvParam` 的 mzML 文件，跳过非 MS2 谱图。谱图 ID 用作标题，前体 m/z 和电荷取自第一个 `selectedIon`，缺省值均为 0。支持 Base64 中的空白。纯 MoonBit zlib 解码支持存储块、固定霍夫曼块和动态霍夫曼块，并验证 Adler-32 校验和。每个 zlib 数组的解压上限为 64 MiB，存在 `defaultArrayLength` 时也受声明长度限制。Numpress 压缩、zlib 预置字典和 32 位浮点数组会返回错误。
 
-合成示例 `examples/library.mzML` 的 MS2 谱图 `scan=2` 前体 m/z 为 500.25，电荷为 2，峰为 (100.0, 1000.0) 和 (200.5, 500.0)。可用 `write_mgf(spectra)` 将解析结果转换为 MGF。写出时标题内的换行会替换为空格，峰值应为有限数值。现有 MGF 解析器将电荷读作绝对值。
+合成示例 `examples/library.mzML` 的 MS2 谱图 `scan=2` 前体 m/z 为 500.25，电荷为 2，峰为 (100.0, 1000.0) 和 (200.5, 500.0)。可用 `write_mgf(spectra)` 将解析结果转换为 MGF。写出时标题内的换行会替换为空格，峰值应为有限数值。MGF 和 MSP 均保留电荷符号，支持 `2-` 和 `-2`。MGF 缺少 `TITLE=` 时使用 GNPS 的 `NAME=`。
 
 ### Tanimoto 相似度与中性质量
 
@@ -242,7 +247,6 @@ moon test
 ## 路线图
 
 - 更多相似度（加权余弦、MS2DeepScore 风格嵌入接口）
-- 发布到 mooncakes
 
 ## 许可证
 
