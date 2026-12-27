@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to MoonSpec are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/),
+and versions follow semantic versioning.
+
+## [0.2.0] - 2026-12-27
+
+### Added
+
+- MSP (NIST / MassBank) parsing via `parse_msp`: `Name`,
+  `PrecursorMZ`, `Charge`, `Num Peaks` headers (case-insensitive),
+  `;`-separated peak pairs on one line, peak annotations, and
+  declared-peak-count validation. Example file `examples/library.msp`.
+- Peak merging and denoising: `merge_peaks` (tolerance clustering
+  with intensity-weighted mean m/z), `remove_precursor_peak`, and
+  `filter_mz_range`.
+- Inverted-index library search: `build_index` and
+  `SpectralIndex::search` score only spectra sharing a fragment m/z
+  bin with the query; scores match brute-force `search_library`.
+- CLI: `--help`, `entropy` (spectral entropy per spectrum), and
+  `batch` (search every query in a file) subcommands. Input format
+  (MGF or MSP) is chosen by file extension, and `search`/`batch`
+  run on the inverted index.
+- Edge-case tests: empty and single-peak spectra, zero intensities,
+  tolerance boundary, one-to-one peak matching, empty library,
+  `top_k` bounds, disabled precursor filtering, CRLF input.
+
+### Changed
+
+- README documents the new features, algorithm citations, and
+  performance characteristics; finished roadmap items removed.
+
+## [0.1.0] - 2026-12-27
+
+### Added
+
+- Initial release: MGF parsing, preprocessing (relative-intensity
+  filtering, Top-N, sqrt transform, L2 normalization), cosine /
+  modified cosine / spectral entropy similarity, precursor-filtered
+  Top-K library search, CLI demo (`compare` / `search`), unit tests,
+  and README.
