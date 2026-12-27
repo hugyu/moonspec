@@ -13,7 +13,10 @@ MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 - **相似度**：
   - 余弦相似度（m/z 容差峰匹配，贪心最近匹配、每峰只用一次）
   - 修正余弦相似度（modified cosine，额外允许前体质量差平移匹配，适用于类似物/中性丢失）
+  - 中性丢失余弦相似度（在前体与碎片的 m/z 差值上匹配）
   - 谱熵相似度（spectral entropy similarity，Li et al. 的合并谱熵公式）
+- **聚类**：按余弦阈值贪心分组，返回各组的代表谱图和成员下标。
+- **JSON 导出**：将谱图与检索结果序列化为紧凑的 JSON 字符串。
 - **检索**：前体 m/z 窗口过滤 + 余弦排序的 Top-K 谱库搜索；倒排索引版只对与查询谱共享碎片 m/z 分桶的候选打分，大库更快（分数与暴力检索一致，零分谱省略）。
 - **CLI 演示**：两谱比较、谱库检索、批量查询、谱熵计算、`--help`、无参数内置演示；输入格式按扩展名自动识别 MGF / MSP。
 
@@ -88,6 +91,17 @@ pub fn modified_cosine_similarity(a : Spectrum, b : Spectrum, tolerance~ : Doubl
 pub fn spectral_entropy(spec : Spectrum) -> Double
 pub fn spectral_entropy_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
 
+// 中性丢失与聚类
+pub fn neutral_loss_spectrum(spec : Spectrum) -> Spectrum
+pub fn neutral_loss_cosine_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
+pub fn cluster_spectra(spectra : Array[Spectrum], threshold~ : Double = 0.8, tolerance~ : Double = 0.02) -> Array[SpectrumCluster]
+pub fn SpectrumCluster::representative(self : SpectrumCluster) -> Spectrum
+pub fn SpectrumCluster::members(self : SpectrumCluster) -> Array[Int]
+
+// JSON 导出
+pub fn spectrum_to_json(spec : Spectrum) -> String
+pub fn search_results_to_json(hits : Array[SearchHit]) -> String
+
 // 检索（precursor_tolerance 传负数关闭前体过滤）
 pub fn search_library(
   query : Spectrum,
@@ -125,6 +139,37 @@ match @moonspec.parse_mgf(mgf_text) {
 }
 ```
 
+### 中性丢失、聚类与 JSON 导出
+
+`neutral_loss_spectrum` 保留原谱图的标题、前体 m/z、电荷与入选碎片峰的强度，用 `precursor_mz - fragment_mz` 替换峰坐标并升序排列。仅保留正且有限的差值，前体 m/z 缺失、非正或非有限时返回空峰列表。`neutral_loss_cosine_similarity` 在这些差值上计算余弦相似度，任一丢失谱为空时返回 0。
+
+`cluster_spectra` 按输入顺序处理谱图，归入第一个代表谱图余弦分数达到阈值的组，否则创建新组。各组首个成员固定为代表谱图。`members()` 返回包含代表谱图在内的成员下标，从 0 开始。输入顺序会影响分组结果。
+
+JSON 保留峰与检索结果的原有顺序，转义标题中的特殊字符，并将非有限数值编码为 `null`。
+
+```moonbit
+let a = @moonspec.Spectrum::new("A", 500.25, 1, [@moonspec.Peak::new(100.5, 1.0)])
+let b = @moonspec.Spectrum::new("B", 514.25, 1, [@moonspec.Peak::new(114.5, 1.0)])
+let c = @moonspec.Spectrum::new("C", 500.25, 1, [@moonspec.Peak::new(100.5, 2.0)])
+println(@moonspec.neutral_loss_cosine_similarity(a, b))
+for cluster in @moonspec.cluster_spectra([a, b, c], threshold=0.8) {
+  let members = cluster.members().map(fn(i) { i.to_string() }).join(", ")
+  println("\{cluster.representative().title()}: [\{members}]")
+}
+println(@moonspec.spectrum_to_json(a))
+println(@moonspec.search_results_to_json(@moonspec.search_library(a, [b, c])))
+```
+
+实际输出
+
+```text
+1
+A: [0, 2]
+B: [1]
+{"title":"A","precursor_mz":500.25,"charge":1,"peaks":[{"mz":100.5,"intensity":1}]}
+[{"index":1,"title":"C","precursor_mz":500.25,"score":1}]
+```
+
 ## 算法说明与引用
 
 - **峰匹配**：`a` 的峰按强度降序处理，每个峰取容差内最近的未用 `b` 峰（贪心一对一匹配，复杂度 O(n·m)，n、m 为两谱峰数）。
@@ -145,7 +190,7 @@ match @moonspec.parse_mgf(mgf_text) {
 moon test
 ```
 
-单元测试覆盖 MGF / MSP 解析与报错、预处理、峰合并与去噪、三种相似度（可手算小例子，如余弦 (3,4)·(4,3) = 0.96、两等强峰谱熵 = ln 2）、检索过滤与排序、倒排索引与暴力检索的分数一致性，以及空谱图、单峰、容差边界等边界情况。
+单元测试覆盖 MGF / MSP 解析与报错、预处理、峰合并与去噪、各相似度的手算示例、检索过滤与排序、倒排索引与暴力检索的分数一致性，以及空谱图、单峰、容差边界等边界情况。聚类测试验证阈值边界与成员顺序，JSON 测试验证字段、转义及非有限数值。
 
 ## 路线图
 

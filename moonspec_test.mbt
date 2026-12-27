@@ -348,3 +348,90 @@ test "inverted index handles bin boundaries and empty library" {
   let empty_q = spec("empty", 500.0, [])
   assert_eq(@moonspec.build_index(library).search(empty_q).length(), 0)
 }
+
+///|
+test "neutral loss spectrum keeps metadata and sorts positive losses" {
+  let input = spec("a", 500.0, [
+    (100.0, 3.0),
+    (500.0, 9.0),
+    (510.0, 8.0),
+    (200.0, 4.0),
+  ])
+  let losses = @moonspec.neutral_loss_spectrum(input)
+  assert_eq(losses.title(), "a")
+  assert_eq(losses.precursor_mz(), 500.0)
+  assert_eq(losses.charge(), 1)
+  let peaks = losses.peaks()
+  assert_eq(peaks.length(), 2)
+  assert_eq((peaks[0].mz(), peaks[0].intensity()), (300.0, 4.0))
+  assert_eq((peaks[1].mz(), peaks[1].intensity()), (400.0, 3.0))
+  assert_eq(input.peaks().length(), 4)
+}
+
+///|
+test "neutral loss cosine matches shifted fragments by loss" {
+  let a = spec("a", 500.0, [(100.0, 3.0), (200.0, 4.0)])
+  let b = spec("b", 514.0, [(114.0, 4.0), (214.0, 3.0)])
+  // Both loss coordinates match: dot = 24, each norm = 5.
+  assert_eq(@moonspec.cosine_similarity(a, b), 0.0)
+  assert_true(close(@moonspec.neutral_loss_cosine_similarity(a, b), 0.96))
+  let missing = spec("missing precursor", 0.0, [(100.0, 1.0)])
+  assert_eq(@moonspec.neutral_loss_cosine_similarity(a, missing), 0.0)
+  let offset = spec("offset", 514.125, [(114.0, 4.0), (214.0, 3.0)])
+  assert_eq(@moonspec.neutral_loss_cosine_similarity(a, offset), 0.0)
+  assert_true(
+    close(
+      @moonspec.neutral_loss_cosine_similarity(a, offset, tolerance=0.125),
+      0.96,
+    ),
+  )
+}
+
+///|
+test "greedy clustering checks fixed representatives in input order" {
+  let a = spec("a", 500.0, [(100.0, 1.0)])
+  let b = spec("b", 600.0, [(100.0, 3.0), (200.0, 4.0)])
+  let c = spec("c", 500.0, [(200.0, 1.0)])
+  // b scores 3/5 against a and 4/5 against c. The threshold is inclusive.
+  let clusters = @moonspec.cluster_spectra([a, b, c], threshold=0.6)
+  assert_eq(clusters.length(), 2)
+  assert_eq(clusters[0].representative().title(), "a")
+  assert_eq(clusters[0].members(), [0, 1])
+  assert_eq(clusters[1].representative().title(), "c")
+  assert_eq(clusters[1].members(), [2])
+  let reordered = @moonspec.cluster_spectra([a, c, b], threshold=0.6)
+  assert_eq(reordered[0].members(), [0, 2])
+  assert_eq(reordered[1].members(), [1])
+  assert_eq(@moonspec.cluster_spectra([]).length(), 0)
+  let shifted = spec("shifted", 500.0, [(100.125, 1.0)])
+  assert_eq(@moonspec.cluster_spectra([a, shifted]).length(), 2)
+  assert_eq(
+    @moonspec.cluster_spectra([a, shifted], tolerance=0.125)[0].members(),
+    [0, 1],
+  )
+}
+
+///|
+test "spectrum JSON escapes titles and handles non-finite values" {
+  let spectrum = spec("谱💡\"\\\n\r\t\u0000\u001F", 500.25, [
+    (100.5, 12.5),
+    (200.5, 0.0 / 0.0),
+  ])
+  let expected =
+    #|{"title":"谱💡\"\\\n\r\t\u0000\u001f","precursor_mz":500.25,"charge":1,"peaks":[{"mz":100.5,"intensity":12.5},{"mz":200.5,"intensity":null}]}
+  assert_eq(@moonspec.spectrum_to_json(spectrum), expected)
+  let empty =
+    #|{"title":"","precursor_mz":null,"charge":1,"peaks":[]}
+  assert_eq(@moonspec.spectrum_to_json(spec("", 1.0 / 0.0, [])), empty)
+}
+
+///|
+test "search JSON preserves hit order and original library indices" {
+  let a = spec("A", 500.25, [(100.5, 1.0)])
+  let b = spec("B\"", 500.25, [(200.5, 1.0)])
+  let hits = @moonspec.search_library(a, [b, a])
+  let expected =
+    #|[{"index":1,"title":"A","precursor_mz":500.25,"score":1},{"index":0,"title":"B\"","precursor_mz":500.25,"score":0}]
+  assert_eq(@moonspec.search_results_to_json(hits), expected)
+  assert_eq(@moonspec.search_results_to_json([]), "[]")
+}

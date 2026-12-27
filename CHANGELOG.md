@@ -4,6 +4,18 @@ All notable changes to MoonSpec are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow semantic versioning.
 
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- `neutral_loss_spectrum` derives positive precursor-minus-fragment m/z
+  differences, and `neutral_loss_cosine_similarity` matches peaks in loss space.
+- `cluster_spectra` greedily groups spectra by a cosine threshold and returns
+  each representative and its members' original input indices.
+- `spectrum_to_json` and `search_results_to_json` export compact JSON strings
+  with escaped titles and `null` for non-finite numbers.
+- Hand-verifiable tests and README examples for the new APIs.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

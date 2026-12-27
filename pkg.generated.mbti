@@ -4,6 +4,8 @@ package "hugyu/moonspec"
 // Values
 pub fn build_index(Array[Spectrum], bin_width? : Double) -> SpectralIndex
 
+pub fn cluster_spectra(Array[Spectrum], threshold? : Double, tolerance? : Double) -> Array[SpectrumCluster]
+
 pub fn cosine_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
 
 pub fn filter_mz_range(Spectrum, Double, Double) -> Spectrum
@@ -13,6 +15,10 @@ pub fn l2_normalize(Spectrum) -> Spectrum
 pub fn merge_peaks(Spectrum, tolerance? : Double) -> Spectrum
 
 pub fn modified_cosine_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
+
+pub fn neutral_loss_cosine_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
+
+pub fn neutral_loss_spectrum(Spectrum) -> Spectrum
 
 pub fn parse_double(String) -> Double?
 
@@ -26,9 +32,13 @@ pub fn remove_precursor_peak(Spectrum, tolerance? : Double) -> Spectrum
 
 pub fn search_library(Spectrum, Array[Spectrum], top_k? : Int32, precursor_tolerance? : Double, fragment_tolerance? : Double) -> Array[SearchHit]
 
+pub fn search_results_to_json(Array[SearchHit]) -> String
+
 pub fn spectral_entropy(Spectrum) -> Double
 
 pub fn spectral_entropy_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
+
+pub fn spectrum_to_json(Spectrum) -> String
 
 // Errors
 
@@ -71,6 +81,13 @@ pub fn Spectrum::new(String, Double, Int32, Array[Peak]) -> Self
 pub fn Spectrum::peaks(Self) -> Array[Peak]
 pub fn Spectrum::precursor_mz(Self) -> Double
 pub fn Spectrum::title(Self) -> String
+
+pub struct SpectrumCluster {
+  representative : Spectrum
+  members : Array[Int32]
+}
+pub fn SpectrumCluster::members(Self) -> Array[Int32]
+pub fn SpectrumCluster::representative(Self) -> Spectrum
 
 // Type aliases
 
