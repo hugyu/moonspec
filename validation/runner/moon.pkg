@@ -1,0 +1,10 @@
+import {
+  "hugyu/moonspec",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/bench",
+  "moonbitlang/core/env",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"
