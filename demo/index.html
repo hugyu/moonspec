@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MoonSpec · MS/MS comparison</title>
+<style>
+  :root { color-scheme: light; font-family: Inter, system-ui, sans-serif;
+    color: #172327; background: #eef3f1; }
+  body { margin: 0; }
+  main { max-width: 64rem; margin: 5rem auto; padding: 0 1.25rem; }
+  h1 { margin: 0; font-size: clamp(2rem, 5vw, 3.4rem); letter-spacing: -.05em; }
+  p { color: #40565a; }
+  form { margin-top: 2rem; padding: clamp(1rem, 3vw, 2rem); background: white;
+    border: 1px solid #c5d4d0; border-radius: 1rem; }
+  .inputs, dl { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  label, dt { font-weight: 650; }
+  textarea { box-sizing: border-box; display: block; width: 100%; min-height: 14rem;
+    margin-top: .5rem; padding: .8rem; resize: vertical; font: .95rem/1.5 monospace;
+    color: inherit; background: #f8fbfa; border: 1px solid #90a6a1; border-radius: .5rem; }
+  .actions { display: flex; gap: .75rem; flex-wrap: wrap; margin-top: 1rem; }
+  button { padding: .65rem 1rem; font: inherit; font-weight: 650; cursor: pointer;
+    color: #06453b; background: white; border: 1px solid #187462; border-radius: .5rem; }
+  button[type="submit"] { color: white; background: #095c4d; }
+  button:focus-visible, textarea:focus-visible { outline: 3px solid #117c68; outline-offset: 3px; }
+  dl { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 1.5rem 0 0; }
+  dl[hidden] { display: none; }
+  dl div { background: #eef6f2; padding: 1rem; border-radius: .5rem; }
+  dd { margin: .4rem 0 0; font: 1.35rem monospace; }
+  #status { margin-bottom: 0; }
+  #status:empty { display: none; }
+  @media (max-width: 40rem) {
+    main { margin: 2rem auto; }
+    .inputs, dl { grid-template-columns: 1fr; }
+  }
+</style>
+<script src="moonspec.js" defer></script>
+<script src="demo.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Compare MS/MS spectra</h1>
+  <p>Paste one MGF spectrum in each field. MoonSpec scores them locally in your browser.</p>
+  <form id="comparison">
+    <div class="inputs">
+      <label>Spectrum A<textarea id="spectrum-a" spellcheck="false" placeholder="BEGIN IONS"></textarea></label>
+      <label>Spectrum B<textarea id="spectrum-b" spellcheck="false" placeholder="BEGIN IONS"></textarea></label>
+    </div>
+    <div class="actions">
+      <button type="submit">Compare spectra</button>
+      <button type="button" id="sample">Load sample</button>
+    </div>
+    <p id="status" role="status"></p>
+    <dl id="results" hidden aria-live="polite">
+      <div><dt>Cosine</dt><dd id="cosine"></dd></div>
+      <div><dt>Modified cosine</dt><dd id="modifiedCosine"></dd></div>
+      <div><dt>Spectral entropy similarity</dt><dd id="spectralEntropy"></dd></div>
+    </dl>
+  </form>
+</main>
+</body>
+</html>
