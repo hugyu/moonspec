@@ -27,6 +27,10 @@
   dl[hidden] { display: none; }
   dl div { background: #eef6f2; padding: 1rem; border-radius: .5rem; }
   dd { margin: .4rem 0 0; font: 1.35rem monospace; }
+  #mirror { width: 100%; display: block; margin: 1rem auto; background: #f8fbfa; }
+  .direct { color: #007666; }
+  .shifted { color: #b94b09; }
+  .unmatched { color: #657189; }
   #status { margin-bottom: 0; }
   #status:empty { display: none; }
   @media (max-width: 40rem) {
@@ -48,7 +52,10 @@
     </div>
     <div class="actions">
       <button type="submit">Compare spectra</button>
-      <button type="button" id="sample">Load sample</button>
+      <button type="button" id="sample">Structural analog</button>
+      <button type="button" id="identical">Identical</button>
+      <button type="button" id="unrelated">Unrelated</button>
+      <button type="button" id="noisy">Noisy</button>
     </div>
     <p id="status" role="status"></p>
     <dl id="results" hidden aria-live="polite">
@@ -56,6 +63,12 @@
       <div><dt>Modified cosine</dt><dd id="modifiedCosine"></dd></div>
       <div><dt>Spectral entropy similarity</dt><dd id="spectralEntropy"></dd></div>
     </dl>
+    <section id="plot" hidden>
+      <h2>Modified cosine matches</h2>
+      <p id="summary"></p>
+      <b class="direct">● Direct</b> &nbsp; <b class="shifted">● Shifted</b> &nbsp; <b class="unmatched">● Unmatched</b>
+      <svg id="mirror" viewBox="0 0 760 350" role="img" aria-label="Query above and reference below, each scaled to its own base peak"></svg>
+    </section>
   </form>
 </main>
 </body>
