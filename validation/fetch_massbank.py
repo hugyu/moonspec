@@ -5,10 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import urlopen
 
-API = "https://api.github.com/repos/MassBank/MassBank-data"
+REPO = "https://github.com/MassBank/MassBank-data"
+CONTRIBUTORS = ("BML", "Eawag", "RIKEN", "UFZ")
 RAW = "https://raw.githubusercontent.com/MassBank/MassBank-data"
 LIMIT = 19_000_000
 
@@ -18,7 +20,7 @@ def to_msp(record):
     precursor = re.search(r"^MS\$FOCUSED_ION: PRECURSOR_M/Z (\S+)", record, re.M)
     if not (
         re.search(r"^AC\$MASS_SPECTROMETRY: MS_TYPE MS2\s*$", record, re.M)
-        and fields.get("LICENSE", "").startswith(("CC BY", "CC0"))
+        and re.fullmatch(r"(?:CC BY|CC0)(?: [0-9.]+)?", fields.get("LICENSE", "").strip())
         and precursor
         and fields.get("CH$NAME")
         and fields.get("ACCESSION")
@@ -50,50 +52,81 @@ def to_msp(record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ref", default="HEAD", help="GitHub ref or pinned commit SHA")
+    parser.add_argument("--ref", default="main", help="GitHub ref or pinned commit SHA")
     parser.add_argument("--count", type=int, choices=range(200, 501), default=250,
                         metavar="200..500")
+    parser.add_argument("--paths", type=Path,
+                        help="local list of CONTRIBUTOR/ACCESSION.txt paths, one per line")
     args = parser.parse_args()
+    ref = quote(args.ref, safe="")
     remaining = LIMIT
 
     def fetch(url):
         nonlocal remaining
         if remaining == 0:
             raise RuntimeError("download budget exhausted")
-        with urlopen(url, timeout=30) as response:
-            body = response.read(remaining)
+        try:
+            with urlopen(url, timeout=30) as response:
+                body = response.read(remaining)
+        except OSError as error:
+            if isinstance(error, HTTPError) and error.code == 404:
+                raise
+            raise RuntimeError(f"{url}: {error}") from error
         remaining -= len(body)
         if remaining == 0:
             raise RuntimeError("download budget exhausted")
         return body
 
-    revision = json.loads(fetch(f"{API}/commits/{quote(args.ref, safe='')}"))
-    commit = revision["sha"]
-
     def sample_key(value):
         return hashlib.sha256(value.encode()).digest()
 
-    def candidate_paths(tree_sha, prefix=""):
-        entries = json.loads(fetch(f"{API}/git/trees/{tree_sha}"))["tree"]
-        for entry in sorted(entries, key=lambda entry: sample_key(prefix + entry["path"])):
-            path = prefix + entry["path"]
-            if entry["type"] == "tree" and not entry["path"].startswith("."):
-                yield from candidate_paths(entry["sha"], path + "/")
-            elif (prefix and entry["type"] == "blob" and path.endswith(".txt")
-                  and entry.get("size", 0) <= 32_000):
-                yield path
+    if args.paths:
+        paths = args.paths.read_text().splitlines()
+    else:
+        paths = []
+        missing = []
+        for contributor in CONTRIBUTORS:
+            url = f"{REPO}/tree/{ref}/{contributor}"
+            try:
+                page = fetch(url).decode("utf-8")
+            except HTTPError as error:
+                error.close()
+                if error.code != 404:
+                    raise
+                missing.append(contributor)
+                continue
+            # GitHub embeds the visible directory entries in its HTML payload.
+            paths.extend(re.findall(rf'{contributor}/[A-Za-z0-9_.-]+\.txt', page))
+        if missing:
+            print(f"Contributor pages returned HTTP 404: {', '.join(missing)}")
+        if not paths:
+            raise RuntimeError("GitHub directory pages yielded no record paths; supply --paths")
 
-    paths = candidate_paths(revision["commit"]["tree"]["sha"])
+    paths = sorted({path.strip() for path in paths if path.strip()}, key=sample_key)
+    if any(not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.txt", path)
+           for path in paths):
+        raise RuntimeError("expected CONTRIBUTOR/ACCESSION.txt record paths")
     spectra = []
     sources = []
+    accessions = set()
     for path in paths:
-        url = f"{RAW}/{commit}/{quote(path)}"
-        body = fetch(url)
+        url = f"{RAW}/{ref}/{quote(path)}"
+        try:
+            body = fetch(url)
+        except HTTPError as error:
+            error.close()
+            if error.code != 404:
+                raise
+            print(f"Record returned HTTP 404: {path}")
+            continue
         # UTF-8 BOMs and CRLF are normalized only for conversion.
         item = to_msp(body.decode("utf-8-sig"))
         if item is None:
             continue
         msp, credit = item
+        if credit["ACCESSION"] in accessions:
+            continue
+        accessions.add(credit["ACCESSION"])
         spectra.append(msp)
         sources.append({**credit, "url": url, "sha256": hashlib.sha256(body).hexdigest()})
         if len(spectra) == args.count:
@@ -104,7 +137,7 @@ def main():
     output.mkdir(exist_ok=True)
     sample = ("\n\n".join(spectra) + "\n").encode()
     manifest = (json.dumps({
-        "commit": commit,
+        "ref": args.ref,
         "downloaded_body_bytes": LIMIT - remaining,
         "records": sources,
     }, indent=2) + "\n").encode()
@@ -114,7 +147,7 @@ def main():
     (output / "SHA256SUMS").write_text("".join(
         f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in files.items()
     ))
-    print(f"Wrote {len(spectra)} spectra from {commit} ({LIMIT - remaining} downloaded bytes)")
+    print(f"Wrote {len(spectra)} spectra from {args.ref} ({LIMIT - remaining} downloaded bytes)")
 
 
 if __name__ == "__main__":

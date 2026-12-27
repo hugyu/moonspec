@@ -1,48 +1,35 @@
 # MoonSpec validation
 
-The fetch script samples 250 MS2 spectra by default from [MassBank-data](https://github.com/MassBank/MassBank-data). MassBank records carry individual licenses. The script selects records marked CC BY, CC BY-SA, CC BY-NC or another CC BY variant, or CC0. It preserves license strings, attribution fields, original URLs, and SHA-256 hashes in the local source manifest. No MassBank records are included in this repository or the published package.
+## GNPS sample
 
-The script walks the Git tree in deterministic hash order and takes the first eligible records. This is a convenience sample and may be concentrated in a single contributing collection. It limits response bodies read to 19 MB, including GitHub metadata. MassBank native peak lists are converted to MSP with the original m/z, absolute intensities and declared peak counts. The MSP name is the full InChIKey when present, with the first MassBank compound name as a fallback.
+- Source: [GNPS library MGF export](https://external.gnps2.org/gnpslibrary/ALL_GNPS_NO_PROPOGATED.mgf)
+- License: CC0
+- Sample: the first 500 spectra in stream order, saved as `validation/data/gnps_500.mgf`
+- File SHA-256: `4691cfe9073530cef84b0da064e67ac43f8096842a2c12801130fe8b874b16b6`
 
 ## Results
 
-**Real-data validation remains blocked for v0.6.0.** The initial GitHub API attempt was reported as HTTP 403 (rate limit). Every direct request below failed inside the sandbox with curl exit 7 while connecting to `hatch-egress-proxy:3128`, before receiving an HTTP response or any body bytes. The execution approval system rejected the escalated retries for the raw MassBank record, MassBank EU, GNPS download, MassIVE portal, and MoNA listing with `Rejected("approval request failed")`.
-
-| Route | Endpoint attempted |
-| --- | --- |
-| Raw GitHub, MassBank | `https://raw.githubusercontent.com/MassBank/MassBank-data/main/RIKEN/PR100001.txt` and `https://raw.githubusercontent.com/MassBank/MassBank-data/main/RIKEN/MSBNK-RIKEN-PR100001.txt` |
-| Raw GitHub, matchms fixture | `https://raw.githubusercontent.com/matchms/matchms/main/tests/testdata/gnps.mgf` |
-| MassBank EU | `https://massbank.eu/MassBank/RecordDisplay?id=MSBNK-RIKEN-PR100001` |
-| GNPS | `https://gnps.ucsd.edu/ProteoSAFe/DownloadResultFile?forceDownload=true` (HEAD), then `https://gnps.ucsd.edu/ProteoSAFe/DownloadResultFile?file=f.GNPS%2Flibraries%2FALL_GNPS.mgf&forceDownload=true` |
-| MassIVE | `https://massive.ucsd.edu/ProteoSAFe/static/massive.jsp` |
-| MoNA | `https://mona.fiehnlab.ucdavis.edu/rest/downloads/list?category=all` and `https://mona.fiehnlab.ucdavis.edu/rest/downloads/retrieve/2c8b7920-f664-4e2a-9ee8-4c3fc8e952e1` |
-
-The requested sample yielded zero downloaded spectra and zero response body bytes. Real-data metrics, verified record licenses, and source checksums are unavailable.
-
-### Synthetic smoke check
-
-The native release runner processed the repository's two-record MIT-licensed `examples/library.msp` fixture using MoonBit 0.1.20261218. Fixture SHA-256 is `1a1ba9ee88e330d4f2c66b65466627c538deb0457f6bcb173d664fcb4cf1b26b`.
+Native release run with MoonBit 0.1.20261218. All 500 records parsed and met the search eligibility criteria.
 
 | Metric | Brute force | Indexed |
 | --- | ---: | ---: |
-| Parsed / attempted | 2 / 2 (100%) | 2 / 2 (100%) |
+| Parsed / attempted | 500 / 500 (100%) | 500 / 500 (100%) |
+| Exact-record top-1 | 490 / 500 (98.0%) | 490 / 500 (98.0%) |
+| Same-compound name or exact-record top-1 | 492 / 500 (98.4%) | 492 / 500 (98.4%) |
 | Mean top-1 cosine | 1.0 | 1.0 |
-| Exact-record top-1 | 100% | 100% |
-| Same-compound or exact-record top-1 | 100% | 100% |
-| Mean time per two-query pass | 1.83 µs | 1.09 µs |
+| Mean time per 500-query pass | 273.76 ms | 261.68 ms |
 
-Index construction took 3.24 µs. These timings are for the synthetic fixture.
+Index construction took 60.31 ms. The timings are from one local run. `moon test` passed all 30 tests.
 
 ## Reproduce
 
-From the repository root, run:
+Run from the repository root with the sampled file:
 
 ```sh
-python3 validation/fetch_massbank.py
-(cd validation/data && sha256sum -c SHA256SUMS)
-~/.moon/bin/moon run --target native --release validation/runner -- validation/data/massbank.msp
+sha256sum validation/data/gnps_500.mgf
+moon run --target native --release validation/runner -- validation/data/gnps_500.mgf
 ```
 
-Record the commit from `validation/data/sources.json` alongside measured results and pass it to `fetch_massbank.py --ref <commit>` to reproduce the same sample. To reproduce the local smoke check, pass `examples/library.msp` to the runner.
+To recreate the sample, stream the source and save through the 500th `END IONS` line. The export order can change as the library is updated. To exercise the MSP path, pass `examples/library.msp` to the same runner.
 
-The runner parses blank-line-delimited MSP records individually and reports the searchable count after requiring a positive precursor m/z and at least one positive-intensity peak. It uses the same searchable library for both backends and queries each spectrum against that library, including itself. Both methods use the core defaults (±0.5 Da precursor and ±0.02 Da fragment tolerance). The mean cosine covers returned hits. Accuracy uses all searchable queries, and compound agreement uses the identity stored in the MSP name. Exact-score ties follow each backend's returned order. Timings include five full search passes after one warm-up per backend and report the index build separately. Self-retrieval measures round-trip retrieval on this sample.
+The runner parses each MGF ion block or blank-line-delimited MSP record individually and reports parser errors by record number. Both backends query the same searchable records, which have a positive precursor m/z and at least one positive-intensity peak. Each query can retrieve itself. The core defaults are ±0.5 Da precursor tolerance and ±0.02 Da fragment tolerance. Top-1 accuracy uses all searchable queries, and mean cosine uses returned top hits. Same-compound accuracy counts an exact-record hit or a hit with an identical nonempty GNPS `NAME` field (MSP `Name` for MSP files). This is a name-based proxy for compound identity. Exact-score ties follow each backend's returned order. Search timings average five full query passes after one warm-up pass per backend. Index construction is measured separately.
