@@ -130,7 +130,11 @@ async fn main {
           spectrum.peaks().any(peak => peak.intensity() > 0.0) {
           library.push(spectrum)
           compounds.push(
-            if is_mgf { mgf_compound(record) } else { spectrum.title() },
+            if is_mgf {
+              mgf_compound(record)
+            } else {
+              spectrum.title()
+            },
           )
         }
       }
@@ -156,4 +160,86 @@ async fn main {
     @moonspec.search_library(query, library, top_k=1)
   })
   report("indexed", library, compounds, query => index.search(query, top_k=1))
+  let (exact, name, loo) = experiment(library, compounds, false)
+  let (perturbed, same, excluded) = experiment(library, compounds, true)
+  fn change(diff : Int32) -> Double {
+    diff.to_double() * 100.0 / library.length().to_double()
+  }
+  println(
+    "change_percentage_points exact=\{change(perturbed-exact)} self_or_name=\{change(same-name)} loo_same_name=\{change(excluded-loo)}",
+  )
+}
+
+///|
+/// Deterministic per-record pseudo-random draws in [0,1).
+fn perturb(s : @moonspec.Spectrum, seed : Int32) -> @moonspec.Spectrum {
+  let mut state = seed.reinterpret_as_uint()
+  fn draw() -> Double {
+    state = state * 1664525U + 1013904223U
+    (state >> 8).reinterpret_as_int().to_double() / 16777216.0
+  }
+  let peaks = []
+  let raw = s.peaks()
+  let mut base = 0.0
+  for p in raw {
+    base = base.max(p.intensity())
+    if draw() >= 0.3 {
+      peaks.push(@moonspec.Peak::new(p.mz(), p.intensity() * (0.5 + draw())))
+    }
+  }
+  for _ in 0..<((raw.length() + 4) / 5) {
+    peaks.push(
+      @moonspec.Peak::new(draw() * s.precursor_mz(), base * 0.2 * draw()),
+    )
+  }
+  @moonspec.Spectrum::new(s.title(), s.precursor_mz(), s.charge(), peaks)
+}
+
+///|
+fn experiment(
+  library : Array[@moonspec.Spectrum],
+  names : Array[String],
+  noisy : Bool,
+) -> (Int32, Int32, Int32) {
+  let counts : Map[String, Int32] = Map([])
+  for name in names {
+    counts[name] = counts.get(name).unwrap_or(0) + 1
+  }
+  let mut eligible = 0
+  let mut correct = 0
+  let mut self_or_name = 0
+  let mut exact = 0
+  let mut returned = 0
+  for i, s in library {
+    let query = if noisy { perturb(s, i + 1) } else { s }
+    let hits = @moonspec.search_library(query, library, top_k=2)
+    if hits is [first, ..] {
+      if first.index() == i {
+        exact += 1
+      }
+      if first.index() == i ||
+        (names[i] != "" && names[first.index()] == names[i]) {
+        self_or_name += 1
+      }
+    }
+    if names[i] != "" && counts[names[i]] > 1 {
+      eligible += 1
+    }
+    // With a single excluded record, the first two suffice.
+    for hit in hits {
+      if hit.index() == i {
+        continue
+      }
+      returned += 1
+      if names[i] != "" && names[hit.index()] == names[i] {
+        correct += 1
+      }
+      break
+    }
+  }
+  let n = library.length()
+  println(
+    "noisy=\{noisy} exact=\{exact}/\{n} self_or_name=\{self_or_name}/\{n} loo_returned=\{returned} loo_same_name=\{correct}/\{n} repeated_names=\{correct}/\{eligible}",
+  )
+  (exact, self_or_name, correct)
 }
