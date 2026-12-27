@@ -9,7 +9,9 @@
 
 ## Results
 
-Native release run with MoonBit 0.1.20261218. All 500 records parsed and met the search eligibility criteria.
+Each raw query is present in the library. This measures self-retrieval, not identification accuracy on independent samples.
+
+MoonSpec v0.7.0 native release run with MoonBit 0.1.20261218. All 500 records parsed and met the search eligibility criteria.
 
 | Metric | Brute force | Indexed |
 | --- | ---: | ---: |
@@ -17,9 +19,9 @@ Native release run with MoonBit 0.1.20261218. All 500 records parsed and met the
 | Exact-record top-1 | 490 / 500 (98.0%) | 490 / 500 (98.0%) |
 | Same-compound name or exact-record top-1 | 492 / 500 (98.4%) | 492 / 500 (98.4%) |
 | Mean top-1 cosine | 1.0 | 1.0 |
-| Mean time per 500-query pass | 273.76 ms | 261.68 ms |
+| Mean time per 500-query pass | 251.18 ms | 262.15 ms |
 
-Index construction took 60.31 ms. The timings are from one local run. `moon test` passed all 30 tests.
+Index construction took 17.99 ms. The timings are from one local run. `moon test` passed all 36 tests.
 
 ## Reproduce
 
