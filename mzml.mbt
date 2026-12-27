@@ -143,14 +143,14 @@ priv struct MzmlSpectrum {
 }
 
 ///|
-fn MzmlBinary::decode(self : MzmlBinary) -> Array[Double] raise MzmlError {
-  if self.compression != "" && self.compression != "MS:1000576" {
-    let compression = if self.compression == "MS:1000574" {
-      "zlib"
-    } else {
-      self.compression
-    }
-    raise MzmlError("unsupported \{compression} compression")
+fn MzmlBinary::decode(
+  self : MzmlBinary,
+  count : StringView?,
+) -> Array[Double] raise MzmlError {
+  guard self.compression == "" ||
+    self.compression == "MS:1000576" ||
+    self.compression == "MS:1000574" else {
+    raise MzmlError("unsupported \{self.compression} compression")
   }
   guard self.float64 else {
     raise MzmlError("expected a 64-bit float binary array")
@@ -160,6 +160,27 @@ fn MzmlBinary::decode(self : MzmlBinary) -> Array[Double] raise MzmlError {
   }
   let bytes = @base64.decode(payload, ignore_whitespace=true) catch {
     _ => raise MzmlError("invalid base64 binary payload")
+  }
+  let bytes = if self.compression == "MS:1000574" {
+    // Bound expansion even when the document omits defaultArrayLength.
+    let max_bytes = 64 * 1024 * 1024
+    let limit = match count {
+      Some(value) => {
+        let length = @string.parse_int(value) catch {
+          _ => raise MzmlError("invalid defaultArrayLength")
+        }
+        guard length >= 0 else { raise MzmlError("invalid defaultArrayLength") }
+        if length > max_bytes / 8 {
+          max_bytes
+        } else {
+          length * 8
+        }
+      }
+      None => max_bytes
+    }
+    inflate_zlib(bytes, limit)
+  } else {
+    bytes
   }
   guard bytes.length() % 8 == 0 else {
     raise MzmlError("binary payload length is not a multiple of eight bytes")
@@ -181,13 +202,13 @@ fn MzmlSpectrum::finish(self : MzmlSpectrum) -> Spectrum raise MzmlError {
     match array.kind {
       "MS:1000514" => {
         guard mz is None else { raise MzmlError("duplicate m/z array") }
-        mz = Some(array.decode())
+        mz = Some(array.decode(self.count))
       }
       "MS:1000515" => {
         guard intensity is None else {
           raise MzmlError("duplicate intensity array")
         }
-        intensity = Some(array.decode())
+        intensity = Some(array.decode(self.count))
       }
       _ => ()
     }
@@ -350,8 +371,8 @@ fn parse_mzml_document(scanner : XmlScanner) -> Array[Spectrum] raise MzmlError 
 }
 
 ///|
-/// Parse MS2 spectra from mzML using inline CV parameters and uncompressed,
-/// little-endian 64-bit float peak arrays. The first selected ion supplies
+/// Parse MS2 spectra from mzML using inline CV parameters and little-endian
+/// 64-bit float peak arrays, either uncompressed or zlib-compressed. The first selected ion supplies
 /// precursor metadata, with zero for missing values.
 pub fn parse_mzml(text : String) -> Result[Array[Spectrum], String] {
   let scanner = { text, pos: 0, }
