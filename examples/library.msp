@@ -1,0 +1,16 @@
+Name: library exact-ish match
+PrecursorMZ: 500.25
+Charge: 2
+Num Peaks: 4
+100.05 850
+150.10 420
+200.15 1500
+300.25 600
+
+Name: library unrelated
+PrecursorMZ: 500.30
+Charge: 1
+Num Peaks: 3
+120.00 1000
+220.00 1000
+320.00 1000
