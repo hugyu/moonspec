@@ -1,6 +1,6 @@
 name = "hugyu/moonspec"
 
-version = "0.5.0"
+version = "0.6.0"
 
 readme = "README.md"
 
@@ -19,4 +19,4 @@ keywords = [
 
 preferred_target = "native"
 
-description = "MS/MS spectral similarity and retrieval library for MoonBit: MGF/MSP/mzML parsing, MGF export, preprocessing, cosine and spectral entropy scoring, neutral-loss spectra, greedy clustering, Top-K search, and JSON export."
+description = "MS/MS spectral similarity and retrieval library for MoonBit: MGF/MSP/mzML parsing, MGF export, preprocessing, cosine, Tanimoto and spectral entropy scoring, adduct mass annotation, neutral-loss spectra, greedy clustering, Top-K search, and JSON export."

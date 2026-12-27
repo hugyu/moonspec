@@ -2,13 +2,13 @@
 
 MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 
-小分子串联质谱的谱图相似度计算与谱库检索，是质谱预测、化合物鉴定等研究反复用到的基础能力，但 MoonBit 生态里目前没有对应的库。MoonSpec 把这块补上：解析 MGF / MSP / mzML 格式谱图、导出 MGF，做峰合并、去噪、过滤与强度归一化，计算余弦相似度、修正余弦相似度和谱熵相似度，并支持按前体 m/z 过滤的 Top-K 谱库检索（含倒排索引加速）。纯计算、无第三方服务依赖，clone 下来即可跑测试和演示。
+小分子串联质谱的谱图相似度计算与谱库检索，是质谱预测、化合物鉴定等研究反复用到的基础能力，但 MoonBit 生态里目前没有对应的库。MoonSpec 把这块补上：解析 MGF / MSP / mzML 格式谱图、导出 MGF，做峰合并、去噪、过滤与强度归一化，计算余弦相似度、修正余弦相似度、谱熵相似度和 Tanimoto 相似度，并支持按前体 m/z 过滤的 Top-K 谱库检索（含倒排索引加速）。纯计算、无第三方服务依赖，clone 下来即可跑测试和演示。
 
 ## 功能
 
 - **MGF 解析**：`BEGIN IONS` / `END IONS` 块，`TITLE=` / `PEPMASS=` / `CHARGE=` 头部与 `mz intensity` 峰行；未知头部忽略，格式错误返回带行号的 `Err`，不崩溃。
 - **MSP 解析**：NIST / MassBank 文本格式，`Name:` / `PrecursorMZ:` / `Charge:` / `Num Peaks:` 头部（大小写不敏感），支持一行多个 `;` 分隔的峰对与峰注释，并校验声明峰数。
-- **mzML 解析**：提取 MS2 谱图和所选离子的前体 m/z、电荷，读取未压缩的 Base64 小端 64 位浮点峰数组。
+- **mzML 解析**：提取 MS2 谱图和所选离子的前体 m/z、电荷，读取未压缩或经 zlib 压缩的 Base64 小端 64 位浮点峰数组。
 - **MGF 写出**：将谱图写为 MGF 文本，保留谱图与峰的顺序。
 - **谱图预处理**：去低强度峰（相对基峰比例）、Top-N 峰保留、sqrt 强度变换、L2 归一化，参数可配。
 - **峰合并与去噪**：容差内相近峰合并（强度求和、m/z 强度加权平均）、去除前体离子残留峰、按 m/z 范围过滤。
@@ -20,6 +20,7 @@ MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 - **聚类**：按余弦阈值贪心分组，返回各组的代表谱图和成员下标。
 - **JSON 导出**：将谱图与检索结果序列化为紧凑的 JSON 字符串。
 - **检索**：前体 m/z 窗口过滤 + 余弦排序的 Top-K 谱库搜索；倒排索引版只对与查询谱共享碎片 m/z 分桶的候选打分，大库更快（分数与暴力检索一致，零分谱省略）。
+- **加合离子与同位素**：根据前体 m/z、有符号电荷和指定加合离子计算中性单同位素质量，可选 ¹³C 同位素校正。
 - **CLI 演示**：两谱比较、谱库检索、批量查询、谱熵计算、`--help`、无参数内置演示；输入格式按扩展名自动识别 MGF / MSP / mzML。
 
 ## 验证与浏览器演示
@@ -98,8 +99,12 @@ pub fn filter_mz_range(spec : Spectrum, min_mz : Double, max_mz : Double) -> Spe
 // 相似度（默认 m/z 容差 0.02，分数区间 [0, 1]）
 pub fn cosine_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
 pub fn modified_cosine_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
+pub fn tanimoto_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
 pub fn spectral_entropy(spec : Spectrum) -> Double
 pub fn spectral_entropy_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
+
+// 加合离子与同位素
+pub fn neutral_mass(precursor_mz : Double, charge : Int, adduct : String, isotope_index~ : Int = 0) -> Double?
 
 // 中性丢失与聚类
 pub fn neutral_loss_spectrum(spec : Spectrum) -> Spectrum
@@ -151,9 +156,19 @@ match @moonspec.parse_mgf(mgf_text) {
 
 ### mzML 读取与 MGF 写出
 
-`parse_mzml` 读取未带元素前缀、使用内联 `cvParam` 的 mzML 文件，跳过非 MS2 谱图。谱图 ID 用作标题，前体 m/z 和电荷取自第一个 `selectedIon`，缺省值均为 0。支持 Base64 中的空白。zlib 或 Numpress 压缩的峰数组会返回错误。
+`parse_mzml` 读取未带元素前缀、使用内联 `cvParam` 的 mzML 文件，跳过非 MS2 谱图。谱图 ID 用作标题，前体 m/z 和电荷取自第一个 `selectedIon`，缺省值均为 0。支持 Base64 中的空白。纯 MoonBit zlib 解码支持存储块、固定霍夫曼块和动态霍夫曼块，并验证 Adler-32 校验和。每个 zlib 数组的解压上限为 64 MiB，存在 `defaultArrayLength` 时也受声明长度限制。Numpress 压缩、zlib 预置字典和 32 位浮点数组会返回错误。
 
 合成示例 `examples/library.mzML` 的 MS2 谱图 `scan=2` 前体 m/z 为 500.25，电荷为 2，峰为 (100.0, 1000.0) 和 (200.5, 500.0)。可用 `write_mgf(spectra)` 将解析结果转换为 MGF。写出时标题内的换行会替换为空格，峰值应为有限数值。现有 MGF 解析器将电荷读作绝对值。
+
+### Tanimoto 相似度与中性质量
+
+`tanimoto_similarity` 将强度为正且 m/z 有限的峰视为出现，重复 m/z 只计一次。它在给定容差内做最大一对一匹配，用匹配数除以两个谱图峰位置的并集大小。并集为空时返回 0。
+
+`neutral_mass` 支持 `[M+H]+`、`[M+Na]+`、`[M+K]+`、`[M+NH4]+`、`[M-H]-`、`[M+Cl]-`、`[M+2H]2+` 和 `[M-2H]2-`。电荷必须与加合离子的符号和价态一致。对每个 `isotope_index` 指定的 ¹³C 替换，从中性质量减去约 1.003355 Da。无效输入返回 `None`。负离子模式中，如果输入格式只保留电荷绝对值，需要根据离子模式传入负电荷。
+
+```moonbit
+let mass = @moonspec.neutral_mass(98.99272353, -1, "[M-H]-")
+```
 
 ### 中性丢失、聚类与 JSON 导出
 

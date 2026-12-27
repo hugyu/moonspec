@@ -4,6 +4,18 @@ All notable changes to MoonSpec are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow semantic versioning.
 
+## [0.6.0] - 2026-12-27
+
+### Added
+
+- `tanimoto_similarity` scores binary peak presence using one-to-one m/z
+  matches within a configurable tolerance.
+- `neutral_mass` estimates monoisotopic mass for common adducts from m/z
+  and signed charge, with an optional ¹³C isotope correction.
+- `parse_mzml` reads zlib-compressed 64-bit peak arrays. Its pure MoonBit
+  decoder supports stored, fixed Huffman, and dynamic Huffman DEFLATE blocks
+  and validates the zlib checksum.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added
