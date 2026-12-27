@@ -2,9 +2,14 @@
 /// MoonSpec CLI demo.
 ///
 /// Usage:
-///   moon run cmd/main -- compare <a.mgf> <b.mgf>
-///   moon run cmd/main -- search <query.mgf> <library.mgf> [top_k]
+///   moon run cmd/main -- compare <a> <b>
+///   moon run cmd/main -- search <query> <library> [top_k]
+///   moon run cmd/main -- batch <queries> <library> [top_k]
+///   moon run cmd/main -- entropy <file>
+///   moon run cmd/main -- --help
 ///   moon run cmd/main            (embedded demo)
+///
+/// Input files may be MGF or MSP; the format is chosen by extension.
 
 ///|
 async fn read_or_exit(path : String) -> String {
@@ -17,8 +22,29 @@ async fn read_or_exit(path : String) -> String {
 }
 
 ///|
+fn has_suffix(s : String, suffix : String) -> Bool {
+  let a = s.to_array()
+  let b = suffix.to_array()
+  if b.length() > a.length() {
+    return false
+  }
+  for i in 0..<b.length() {
+    if a[a.length() - b.length() + i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn parse_or_exit(text : String, path : String) -> Array[@moonspec.Spectrum] {
-  match @moonspec.parse_mgf(text) {
+  // Format is chosen by file extension: .msp is MSP, anything else MGF.
+  let parsed = if has_suffix(path, ".msp") || has_suffix(path, ".MSP") {
+    @moonspec.parse_msp(text)
+  } else {
+    @moonspec.parse_mgf(text)
+  }
+  match parsed {
     Ok(spectra) => spectra
     Err(e) => {
       println("error: failed to parse \{path}: \{e}")
@@ -61,7 +87,8 @@ fn print_search(
 ) -> Unit {
   let pq = prepared(query)
   let prepared_library = library.map(prepared)
-  let hits = @moonspec.search_library(pq, prepared_library, top_k~)
+  let index = @moonspec.build_index(prepared_library)
+  let hits = index.search(pq, top_k~)
   println("query: \{query.title()} (precursor \{query.precursor_mz()})")
   println("library size: \{library.length()}, showing top \{hits.length()}")
   for i in 0..<hits.length() {
@@ -75,17 +102,57 @@ fn print_search(
 ///|
 fn print_usage() -> Unit {
   println("MoonSpec CLI demo")
-  println("  compare <a.mgf> <b.mgf>          similarity between two spectra")
-  println("  search <query.mgf> <library.mgf> [top_k]")
-  println("                                   Top-K library search")
+  println("  compare <a> <b>                  similarity between two spectra")
+  println("  search <query> <library> [top_k] Top-K library search (indexed)")
+  println("  batch <queries> <library> [top_k]")
+  println("                                   search every query in a file")
+  println(
+    "  entropy <file>                   spectral entropy of each spectrum",
+  )
+  println("  --help                           this help")
   println("  (no arguments)                   embedded demo")
+  println("Input files may be MGF or MSP (chosen by extension).")
+}
+
+///|
+fn print_entropy(spectra : Array[@moonspec.Spectrum]) -> Unit {
+  for spec in spectra {
+    println(
+      "entropy=\{@moonspec.spectral_entropy(spec)} peaks=\{spec.peaks().length()} precursor=\{spec.precursor_mz()} title=\{spec.title()}",
+    )
+  }
 }
 
 ///|
 async fn main {
   let args = @env.args()
   // args[0] is the program name.
-  if args.length() >= 4 && args[1] == "compare" {
+  if args.length() >= 2 &&
+    (args[1] == "--help" || args[1] == "-h" || args[1] == "help") {
+    print_usage()
+  } else if args.length() >= 3 && args[1] == "entropy" {
+    let spectra = parse_or_exit(read_or_exit(args[2]), args[2])
+    print_entropy(spectra)
+  } else if args.length() >= 4 && args[1] == "batch" {
+    let queries = parse_or_exit(read_or_exit(args[2]), args[2])
+    let library = parse_or_exit(read_or_exit(args[3]), args[3])
+    let mut top_k = 3
+    if args.length() >= 5 {
+      match @moonspec.parse_double(args[4]) {
+        Some(v) => top_k = v.to_int()
+        None => {
+          println("error: invalid top_k: \{args[4]}")
+          @env.exit(1)
+        }
+      }
+    }
+    for i in 0..<queries.length() {
+      if i > 0 {
+        println("")
+      }
+      print_search(queries[i], library, top_k)
+    }
+  } else if args.length() >= 4 && args[1] == "compare" {
     let a = parse_or_exit(read_or_exit(args[2]), args[2])
     let b = parse_or_exit(read_or_exit(args[3]), args[3])
     if a.length() == 0 || b.length() == 0 {
