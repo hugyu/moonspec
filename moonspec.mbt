@@ -899,3 +899,110 @@ fn split_char(s : String, sep : Char) -> Array[String] {
   out.push(String::from_array(cur))
   out
 }
+
+// ---------------------------------------------------------------------------
+// Denoising: peak merging and artefact removal
+// ---------------------------------------------------------------------------
+
+///|
+/// Merge peaks whose m/z values lie within `tolerance` of each other.
+///
+/// Centroided spectra from profile data often contain several peaks for
+/// what is really one fragment ion; merging them first makes similarity
+/// scores more stable. Peaks are sorted by m/z and grouped by chaining
+/// (consecutive peaks at most `tolerance` apart join one cluster); each
+/// cluster becomes one peak with summed intensity and the
+/// intensity-weighted mean m/z. Title, precursor and charge are kept.
+pub fn merge_peaks(spec : Spectrum, tolerance~ : Double = 0.02) -> Spectrum {
+  let sorted = spec.peaks.copy()
+  sorted.sort_by(fn(a, b) { a.mz.compare(b.mz) })
+  let merged : Array[Peak] = []
+  let mut cluster_mz_sum = 0.0
+  let mut cluster_intensity = 0.0
+  let mut last_mz = 0.0
+  let mut in_cluster = false
+  for p in sorted {
+    if in_cluster && p.mz - last_mz <= tolerance {
+      cluster_mz_sum = cluster_mz_sum + p.mz * p.intensity
+      cluster_intensity = cluster_intensity + p.intensity
+    } else {
+      if in_cluster {
+        let mz = if cluster_intensity > 0.0 {
+          cluster_mz_sum / cluster_intensity
+        } else {
+          last_mz
+        }
+        merged.push({ mz, intensity: cluster_intensity, })
+      }
+      cluster_mz_sum = p.mz * p.intensity
+      cluster_intensity = p.intensity
+      in_cluster = true
+    }
+    last_mz = p.mz
+  }
+  if in_cluster {
+    let mz = if cluster_intensity > 0.0 {
+      cluster_mz_sum / cluster_intensity
+    } else {
+      last_mz
+    }
+    merged.push({ mz, intensity: cluster_intensity, })
+  }
+  {
+    title: spec.title,
+    precursor_mz: spec.precursor_mz,
+    charge: spec.charge,
+    peaks: merged,
+  }
+}
+
+///|
+/// Remove peaks within `tolerance` of the precursor m/z.
+///
+/// The surviving precursor ion is a common artefact in MS/MS spectra
+/// and can dominate similarity scores; library-search pipelines
+/// usually drop it. Spectra without a precursor (`precursor_mz <= 0`)
+/// are returned unchanged.
+pub fn remove_precursor_peak(
+  spec : Spectrum,
+  tolerance~ : Double = 0.5,
+) -> Spectrum {
+  if spec.precursor_mz <= 0.0 {
+    return spec
+  }
+  let kept : Array[Peak] = []
+  for p in spec.peaks {
+    if abs_d(p.mz - spec.precursor_mz) > tolerance {
+      kept.push(p)
+    }
+  }
+  {
+    title: spec.title,
+    precursor_mz: spec.precursor_mz,
+    charge: spec.charge,
+    peaks: kept,
+  }
+}
+
+///|
+/// Keep only peaks with `min_mz <= mz <= max_mz` (inclusive bounds).
+/// Useful for restricting a spectrum to the fragment range an
+/// instrument actually measured reliably.
+pub fn filter_mz_range(
+  spec : Spectrum,
+  min_mz : Double,
+  max_mz : Double,
+) -> Spectrum {
+  let kept : Array[Peak] = []
+  for p in spec.peaks {
+    if p.mz >= min_mz && p.mz <= max_mz {
+      kept.push(p)
+    }
+  }
+  {
+    title: spec.title,
+    precursor_mz: spec.precursor_mz,
+    charge: spec.charge,
+    peaks: kept,
+  }
+}

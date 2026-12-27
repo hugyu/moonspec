@@ -267,3 +267,45 @@ test "parse_mgf tolerates unknown headers and CRLF" {
     Err(e) => assert_true(false, msg=e)
   }
 }
+
+///|
+test "merge_peaks clusters nearby peaks with weighted m/z" {
+  // (100.00, 1) and (100.01, 3) merge: intensity 4,
+  // m/z = (100*1 + 100.01*3) / 4 = 100.0075. (200, 2) stays alone.
+  let s = spec("s", 500.0, [(200.0, 2.0), (100.01, 3.0), (100.0, 1.0)])
+  let m = @moonspec.merge_peaks(s)
+  assert_eq(m.peaks().length(), 2)
+  assert_true(close(m.peaks()[0].mz(), 100.0075))
+  assert_true(close(m.peaks()[0].intensity(), 4.0))
+  assert_true(close(m.peaks()[1].mz(), 200.0))
+  // Peaks further apart than the tolerance are untouched.
+  let far = spec("far", 500.0, [(100.0, 1.0), (100.05, 1.0)])
+  assert_eq(@moonspec.merge_peaks(far).peaks().length(), 2)
+  // Empty spectrum stays empty; metadata is preserved.
+  let empty = @moonspec.merge_peaks(spec("e", 500.0, []))
+  assert_eq(empty.peaks().length(), 0)
+  assert_eq(m.title(), "s")
+  assert_true(close(m.precursor_mz(), 500.0))
+}
+
+///|
+test "remove_precursor_peak and filter_mz_range denoise" {
+  let s = spec("s", 500.0, [
+    (100.0, 1.0),
+    (499.8, 9.0),
+    (500.4, 8.0),
+    (700.0, 1.0),
+  ])
+  // Default window +-0.5 around precursor 500 drops both artefacts.
+  let cleaned = @moonspec.remove_precursor_peak(s)
+  assert_eq(cleaned.peaks().length(), 2)
+  assert_true(close(cleaned.peaks()[0].mz(), 100.0))
+  assert_true(close(cleaned.peaks()[1].mz(), 700.0))
+  // No precursor recorded: spectrum returned unchanged.
+  let no_prec = spec("np", 0.0, [(100.0, 1.0)])
+  assert_eq(@moonspec.remove_precursor_peak(no_prec).peaks().length(), 1)
+  // Inclusive m/z range filtering.
+  let ranged = @moonspec.filter_mz_range(s, 100.0, 500.4)
+  assert_eq(ranged.peaks().length(), 3)
+  assert_eq(@moonspec.filter_mz_range(s, 1000.0, 2000.0).peaks().length(), 0)
+}

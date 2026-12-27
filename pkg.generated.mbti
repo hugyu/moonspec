@@ -4,7 +4,11 @@ package "hugyu/moonspec"
 // Values
 pub fn cosine_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
 
+pub fn filter_mz_range(Spectrum, Double, Double) -> Spectrum
+
 pub fn l2_normalize(Spectrum) -> Spectrum
+
+pub fn merge_peaks(Spectrum, tolerance? : Double) -> Spectrum
 
 pub fn modified_cosine_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
 
@@ -15,6 +19,8 @@ pub fn parse_mgf(String) -> Result[Array[Spectrum], String]
 pub fn parse_msp(String) -> Result[Array[Spectrum], String]
 
 pub fn preprocess(Spectrum, min_relative_intensity? : Double, top_n? : Int32, sqrt_transform? : Bool) -> Spectrum
+
+pub fn remove_precursor_peak(Spectrum, tolerance? : Double) -> Spectrum
 
 pub fn search_library(Spectrum, Array[Spectrum], top_k? : Int32, precursor_tolerance? : Double, fragment_tolerance? : Double) -> Array[SearchHit]
 
