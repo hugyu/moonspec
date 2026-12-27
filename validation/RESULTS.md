@@ -6,9 +6,22 @@ The script walks the Git tree in deterministic hash order and takes the first el
 
 ## Results
 
-**Real MassBank data was unavailable for this run.** The network request failed in the sandbox, and the execution approval system rejected the retry. There are no real-data metrics or downloaded checksums to report.
+**Real-data validation remains blocked for v0.6.0.** The initial GitHub API attempt was reported as HTTP 403 (rate limit). Every direct request below failed inside the sandbox with curl exit 7 while connecting to `hatch-egress-proxy:3128`, before receiving an HTTP response or any body bytes. The execution approval system rejected the escalated retries for the raw MassBank record, MassBank EU, GNPS download, MassIVE portal, and MoNA listing with `Rejected("approval request failed")`.
 
-The native release runner was verified on the repository's two-record synthetic MSP fixture.
+| Route | Endpoint attempted |
+| --- | --- |
+| Raw GitHub, MassBank | `https://raw.githubusercontent.com/MassBank/MassBank-data/main/RIKEN/PR100001.txt` and `https://raw.githubusercontent.com/MassBank/MassBank-data/main/RIKEN/MSBNK-RIKEN-PR100001.txt` |
+| Raw GitHub, matchms fixture | `https://raw.githubusercontent.com/matchms/matchms/main/tests/testdata/gnps.mgf` |
+| MassBank EU | `https://massbank.eu/MassBank/RecordDisplay?id=MSBNK-RIKEN-PR100001` |
+| GNPS | `https://gnps.ucsd.edu/ProteoSAFe/DownloadResultFile?forceDownload=true` (HEAD), then `https://gnps.ucsd.edu/ProteoSAFe/DownloadResultFile?file=f.GNPS%2Flibraries%2FALL_GNPS.mgf&forceDownload=true` |
+| MassIVE | `https://massive.ucsd.edu/ProteoSAFe/static/massive.jsp` |
+| MoNA | `https://mona.fiehnlab.ucdavis.edu/rest/downloads/list?category=all` and `https://mona.fiehnlab.ucdavis.edu/rest/downloads/retrieve/2c8b7920-f664-4e2a-9ee8-4c3fc8e952e1` |
+
+The requested sample yielded zero downloaded spectra and zero response body bytes. Real-data metrics, verified record licenses, and source checksums are unavailable.
+
+### Synthetic smoke check
+
+The native release runner processed the repository's two-record MIT-licensed `examples/library.msp` fixture using MoonBit 0.1.20261218. Fixture SHA-256 is `1a1ba9ee88e330d4f2c66b65466627c538deb0457f6bcb173d664fcb4cf1b26b`.
 
 | Metric | Brute force | Indexed |
 | --- | ---: | ---: |
@@ -16,9 +29,9 @@ The native release runner was verified on the repository's two-record synthetic 
 | Mean top-1 cosine | 1.0 | 1.0 |
 | Exact-record top-1 | 100% | 100% |
 | Same-compound or exact-record top-1 | 100% | 100% |
-| Mean time per two-query pass | 1.78 µs | 1.08 µs |
+| Mean time per two-query pass | 1.83 µs | 1.09 µs |
 
-Index construction took 2.69 µs in this run. The fixture timings only verify that the timing path works.
+Index construction took 3.24 µs. These timings are for the synthetic fixture.
 
 ## Reproduce
 
