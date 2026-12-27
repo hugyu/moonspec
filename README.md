@@ -22,6 +22,11 @@ MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 - **检索**：前体 m/z 窗口过滤 + 余弦排序的 Top-K 谱库搜索；倒排索引版只对与查询谱共享碎片 m/z 分桶的候选打分，大库更快（分数与暴力检索一致，零分谱省略）。
 - **CLI 演示**：两谱比较、谱库检索、批量查询、谱熵计算、`--help`、无参数内置演示；输入格式按扩展名自动识别 MGF / MSP / mzML。
 
+## 验证与浏览器演示
+
+- [MassBank 验证](validation/RESULTS.md)提供公开 MS/MS 数据的抽样脚本，以及解析成功率、谱图自检索和索引性能的复现步骤。
+- [浏览器演示](demo/README.md)使用 MoonBit 编译的 JavaScript 在本地比较两条 MGF 谱图，计算余弦、修正余弦和谱熵相似度。
+
 ## 安装
 
 需要 MoonBit 工具链（https://www.moonbitlang.com/download/）：

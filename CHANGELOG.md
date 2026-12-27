@@ -4,6 +4,15 @@ All notable changes to MoonSpec are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow semantic versioning.
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- MassBank sampling and a native MSP validation runner for parse rates,
+  self-retrieval accuracy, and brute-force versus indexed timing.
+- A static MGF comparison demo backed by the MoonBit JavaScript target,
+  with a built-in sample and a headless Node check.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added
