@@ -125,7 +125,7 @@ fn XmlScanner::next(self : XmlScanner) -> XmlTag? raise MzmlError {
 ///|
 priv struct MzmlBinary {
   mut kind : String
-  mut float64 : Bool
+  mut width : Int32
   mut compression : String
   mut start : Int32
   mut payload : StringView?
@@ -152,8 +152,9 @@ fn MzmlBinary::decode(
     self.compression == "MS:1000574" else {
     raise MzmlError("unsupported \{self.compression} compression")
   }
-  guard self.float64 else {
-    raise MzmlError("expected a 64-bit float binary array")
+  let width = self.width
+  guard width != 0 else {
+    raise MzmlError("expected a 32-bit or 64-bit float binary array")
   }
   guard self.payload is Some(payload) else {
     raise MzmlError("missing binary payload")
@@ -170,10 +171,10 @@ fn MzmlBinary::decode(
           _ => raise MzmlError("invalid defaultArrayLength")
         }
         guard length >= 0 else { raise MzmlError("invalid defaultArrayLength") }
-        if length > max_bytes / 8 {
+        if length > max_bytes / width {
           max_bytes
         } else {
-          length * 8
+          length * width
         }
       }
       None => max_bytes
@@ -182,15 +183,22 @@ fn MzmlBinary::decode(
   } else {
     bytes
   }
-  guard bytes.length() % 8 == 0 else {
+  guard bytes.length() % width == 0 else {
+    if width == 4 {
+      raise MzmlError("binary payload length is not a multiple of four bytes")
+    }
     raise MzmlError("binary payload length is not a multiple of eight bytes")
   }
-  Array::makei(bytes.length() / 8, fn(i) {
+  Array::makei(bytes.length() / width, fn(i) {
     let mut bits = 0UL
-    for j in 0..<8 {
-      bits = bits | (bytes[i * 8 + j].to_uint64() << (j * 8))
+    for j in 0..<width {
+      bits = bits | (bytes[i * width + j].to_uint64() << (j * 8))
     }
-    bits.reinterpret_as_double()
+    if width == 4 {
+      Float::reinterpret_from_uint(bits.to_uint()).to_double()
+    } else {
+      bits.reinterpret_as_double()
+    }
   })
 }
 
@@ -307,7 +315,7 @@ fn parse_mzml_document(scanner : XmlScanner) -> Array[Spectrum] raise MzmlError 
             }
             let array = {
               kind: "",
-              float64: false,
+              width: 0,
               compression: "",
               start: 0,
               payload: None,
@@ -344,7 +352,8 @@ fn parse_mzml_document(scanner : XmlScanner) -> Array[Spectrum] raise MzmlError 
                 match accession {
                   "MS:1000514" | "MS:1000515" =>
                     array.kind = accession.to_owned()
-                  "MS:1000523" => array.float64 = true
+                  "MS:1000523" => array.width = 8
+                  "MS:1000521" => array.width = 4
                   "MS:1000574"
                   | "MS:1002312"
                   | "MS:1002313"
@@ -372,7 +381,7 @@ fn parse_mzml_document(scanner : XmlScanner) -> Array[Spectrum] raise MzmlError 
 
 ///|
 /// Parse MS2 spectra from mzML using inline CV parameters and little-endian
-/// 64-bit float peak arrays, either uncompressed or zlib-compressed. The first selected ion supplies
+/// 32-bit or 64-bit float peak arrays, either uncompressed or zlib-compressed. The first selected ion supplies
 /// precursor metadata, with zero for missing values.
 pub fn parse_mzml(text : String) -> Result[Array[Spectrum], String] {
   let scanner = { text, pos: 0, }

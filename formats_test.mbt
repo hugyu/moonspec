@@ -46,12 +46,61 @@ test "mzML extracts MS2 metadata and pairs little-endian peak arrays" {
 }
 
 ///|
-test "mzML rejects zlib MS2 arrays" {
-  let text = mzml_fixture().replace_all(old="MS:1000576", new="MS:1000574")
-  guard @moonspec.parse_mzml(text) is Err(message) else {
-    fail("expected zlib error")
+fn compressed_mzml_fixture() -> String {
+  // Python zlib level 0 for m/z (stored), default for intensity (fixed).
+  mzml_fixture()
+  .replace_all(old="MS:1000576", new="MS:1000574")
+  .replace_all(
+    old="AAAAAAAAWUAAAAAAABBpQA==",
+    new="eAEBEADv/wAAAAAAAFlAAAAAAAAQaUAHDAFT",
+  )
+  .replace_all(
+    old="AAAAAABAj0AAAAAA\n        AEB/QA==",
+    new="eJxjYAACh34HBjBd7wAADKQCDw==",
+  )
+}
+
+///|
+test "mzML inflates stored and fixed Huffman zlib peak arrays" {
+  let spectra = @moonspec.parse_mzml(compressed_mzml_fixture()).unwrap()
+  assert_eq(spectra[0].peaks().map(p => (p.mz(), p.intensity())), [
+    (100.0, 1000.0),
+    (200.5, 500.0),
+  ])
+}
+
+///|
+test "mzML inflates dynamic Huffman zlib peak arrays" {
+  // zlib.compress(struct.pack("<16d", *(100 + i / 2 for i in range(16))))
+  let data = "eJwtyzERADAIxVCkVMq3ARNSkIIUpCCl116yvClmL9fnoDCxsHFw0YIfhYmFjYMburN9EJk="
+  let text = compressed_mzml_fixture()
+    .replace_all(old="defaultArrayLength='2'", new="defaultArrayLength='16'")
+    .replace_all(old="eAEBEADv/wAAAAAAAFlAAAAAAAAQaUAHDAFT", new=data)
+    .replace_all(old="eJxjYAACh34HBjBd7wAADKQCDw==", new=data)
+  let spectra = @moonspec.parse_mzml(text).unwrap()
+  assert_eq(
+    spectra[0].peaks().map(p => (p.mz(), p.intensity())),
+    Array::makei(16, i => {
+      let value = 100.0 + i.to_double() / 2.0
+      (value, value)
+    }),
+  )
+}
+
+///|
+test "mzML rejects corrupt zlib payloads and excessive expansion" {
+  for
+    (old, replacement, expected) in [
+      ("DKQCDw==", "DKQCDg==", "Adler-32"),
+      ("eJxjYAACh34HBjBd7wAADKQCDw==", "eJwAAAAA", "truncated DEFLATE"),
+      (
+        "defaultArrayLength='2'", "defaultArrayLength='1'", "output exceeds array size",
+      ),
+    ] {
+    let text = compressed_mzml_fixture().replace_all(old~, new=replacement)
+    guard @moonspec.parse_mzml(text) is Err(message) else { fail(expected) }
+    assert_true(message.contains(expected), msg=message)
   }
-  assert_true(message.contains("unsupported zlib compression"))
 }
 
 ///|
@@ -64,7 +113,7 @@ test "mzML rejects malformed XML and peak arrays" {
       ("AAAAAAAAWUAAAAAAABBpQA==", "AA==", "multiple of eight"),
       ("AAAAAAAAWUAAAAAAABBpQA==", "AAAAAAAAWUA=", "different lengths"),
       ("defaultArrayLength='2'", "defaultArrayLength='3'", "defaultArrayLength"),
-      ("MS:1000523", "MS:1000521", "64-bit float"),
+      ("MS:1000523", "MS:1000519", "64-bit float"),
     ] {
     let malformed = text.replace_all(old~, new=replacement)
     guard @moonspec.parse_mzml(malformed) is Err(message) else {
@@ -102,4 +151,41 @@ test "MGF parse-write-parse preserves exact metadata and peaks" {
     )
   }
   assert_eq(@moonspec.write_mgf([]), "")
+}
+
+///|
+test "mzML reads 32-bit floats" {
+  let input = mzml_fixture()
+    .replace_all(old="MS:1000523", new="MS:1000521")
+    .replace_all(old="AAAAAAAAWUAAAAAAABBpQA==", new="AIDIQgCASEM=")
+    .replace_all(old="AAAAAABAj0AAAAAA\n        AEB/QA==", new="AAB6RAAAAD4=")
+  let malformed = input.replace_all(old="AIDIQgCASEM=", new="AA==")
+  guard @moonspec.parse_mzml(malformed) is Err(message) else {
+    fail("accepted incomplete float")
+  }
+  assert_true(message.contains("multiple of four"))
+  let spectra = @moonspec.parse_mzml(input).unwrap()
+  assert_eq(spectra[0].peaks().map(p => (p.mz(), p.intensity())), [
+    (100.25, 1000.0),
+    (200.5, 0.125),
+  ])
+}
+
+///|
+test "mzML reads compressed 32-bit floats" {
+  let input = compressed_mzml_fixture()
+    .replace_all(old="MS:1000523", new="MS:1000521")
+    .replace_all(
+      old="eAEBEADv/wAAAAAAAFlAAAAAAAAQaUAHDAFT",
+      new="eJxjaDjhxNDg4QwAC9UClg==",
+    )
+    .replace_all(
+      old="eJxjYAACh34HBjBd7wAADKQCDw==",
+      new="eJxjYKhyYWBgsAMABHYA/Q==",
+    )
+  let spectra = @moonspec.parse_mzml(input).unwrap()
+  assert_eq(spectra[0].peaks().map(p => (p.mz(), p.intensity())), [
+    (100.25, 1000.0),
+    (200.5, 0.125),
+  ])
 }
