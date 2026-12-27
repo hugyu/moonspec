@@ -2,18 +2,20 @@
 
 MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 
-小分子串联质谱的谱图相似度计算与谱库检索，是质谱预测、化合物鉴定等研究反复用到的基础能力，但 MoonBit 生态里目前没有对应的库。MoonSpec 把这块补上：解析 MGF 格式谱图，做峰过滤与强度归一化，计算余弦相似度、修正余弦相似度和谱熵相似度，并支持按前体 m/z 过滤的 Top-K 谱库检索。纯计算、无第三方服务依赖，clone 下来即可跑测试和演示。
+小分子串联质谱的谱图相似度计算与谱库检索，是质谱预测、化合物鉴定等研究反复用到的基础能力，但 MoonBit 生态里目前没有对应的库。MoonSpec 把这块补上：解析 MGF / MSP 格式谱图，做峰合并、去噪、过滤与强度归一化，计算余弦相似度、修正余弦相似度和谱熵相似度，并支持按前体 m/z 过滤的 Top-K 谱库检索（含倒排索引加速）。纯计算、无第三方服务依赖，clone 下来即可跑测试和演示。
 
 ## 功能
 
 - **MGF 解析**：`BEGIN IONS` / `END IONS` 块，`TITLE=` / `PEPMASS=` / `CHARGE=` 头部与 `mz intensity` 峰行；未知头部忽略，格式错误返回带行号的 `Err`，不崩溃。
+- **MSP 解析**：NIST / MassBank 文本格式，`Name:` / `PrecursorMZ:` / `Charge:` / `Num Peaks:` 头部（大小写不敏感），支持一行多个 `;` 分隔的峰对与峰注释，并校验声明峰数。
 - **谱图预处理**：去低强度峰（相对基峰比例）、Top-N 峰保留、sqrt 强度变换、L2 归一化，参数可配。
+- **峰合并与去噪**：容差内相近峰合并（强度求和、m/z 强度加权平均）、去除前体离子残留峰、按 m/z 范围过滤。
 - **相似度**：
   - 余弦相似度（m/z 容差峰匹配，贪心最近匹配、每峰只用一次）
   - 修正余弦相似度（modified cosine，额外允许前体质量差平移匹配，适用于类似物/中性丢失）
   - 谱熵相似度（spectral entropy similarity，Li et al. 的合并谱熵公式）
-- **检索**：前体 m/z 窗口过滤 + 余弦排序的 Top-K 谱库搜索。
-- **CLI 演示**：两谱比较、谱库检索、无参数内置演示。
+- **检索**：前体 m/z 窗口过滤 + 余弦排序的 Top-K 谱库搜索；倒排索引版只对与查询谱共享碎片 m/z 分桶的候选打分，大库更快（分数与暴力检索一致，零分谱省略）。
+- **CLI 演示**：两谱比较、谱库检索、批量查询、谱熵计算、`--help`、无参数内置演示；输入格式按扩展名自动识别 MGF / MSP。
 
 ## 安装
 
@@ -34,17 +36,29 @@ moon add hugyu/moonspec
 ```bash
 moon test
 moon run cmd/main
-moon run cmd/main -- compare examples/query.mgf examples/library.mgf
+moon run cmd/main -- compare examples/query.mgf examples/library.msp
 moon run cmd/main -- search examples/query.mgf examples/library.mgf 3
+moon run cmd/main -- batch examples/query.mgf examples/library.mgf 2
+moon run cmd/main -- entropy examples/query.mgf
+moon run cmd/main -- --help
 ```
 
-示例输出（search）：
+示例输出（compare，MGF 查询谱 vs MSP 谱库首条）：
+
+```text
+A: query compound (precursor 500.25, 5 peaks)
+B: library exact-ish match (precursor 500.25, 4 peaks)
+cosine similarity:            0.9859553088284161
+modified cosine similarity:   0.9859553088284161
+spectral entropy similarity:  0.9587249057532976
+```
+
+示例输出（search，走倒排索引，零分谱不返回）：
 
 ```text
 query: query compound (precursor 500.25)
-library size: 4, showing top 2
+library size: 4, showing top 1
 1. score=0.9859553088284161 precursor=500.25 title=library exact-ish match
-2. score=0 precursor=500.3 title=library unrelated
 ```
 
 注：默认前体窗口 ±0.5 Da，示例库中前体差 14 Da 的类似物与远前体谱图被过滤；比较类似物请用 `compare` 看 modified cosine，或调大 `precursor_tolerance`。
@@ -54,6 +68,7 @@ library size: 4, showing top 2
 ```moonbit
 // 解析
 pub fn parse_mgf(text : String) -> Result[Array[Spectrum], String]
+pub fn parse_msp(text : String) -> Result[Array[Spectrum], String]
 
 // 预处理（默认：相对强度阈值 0.01、保留全部峰、sqrt 变换）
 pub fn preprocess(
@@ -63,6 +78,9 @@ pub fn preprocess(
   sqrt_transform~ : Bool = true,
 ) -> Spectrum
 pub fn l2_normalize(spec : Spectrum) -> Spectrum
+pub fn merge_peaks(spec : Spectrum, tolerance~ : Double = 0.02) -> Spectrum
+pub fn remove_precursor_peak(spec : Spectrum, tolerance~ : Double = 0.5) -> Spectrum
+pub fn filter_mz_range(spec : Spectrum, min_mz : Double, max_mz : Double) -> Spectrum
 
 // 相似度（默认 m/z 容差 0.02，分数区间 [0, 1]）
 pub fn cosine_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
@@ -74,6 +92,17 @@ pub fn spectral_entropy_similarity(a : Spectrum, b : Spectrum, tolerance~ : Doub
 pub fn search_library(
   query : Spectrum,
   library : Array[Spectrum],
+  top_k~ : Int = 10,
+  precursor_tolerance~ : Double = 0.5,
+  fragment_tolerance~ : Double = 0.02,
+) -> Array[SearchHit]
+
+// 倒排索引检索（分数与 search_library 一致，零分谱省略）
+pub fn build_index(library : Array[Spectrum], bin_width~ : Double = 1.0) -> SpectralIndex
+pub fn SpectralIndex::size(self : SpectralIndex) -> Int
+pub fn SpectralIndex::search(
+  self : SpectralIndex,
+  query : Spectrum,
   top_k~ : Int = 10,
   precursor_tolerance~ : Double = 0.5,
   fragment_tolerance~ : Double = 0.02,
@@ -96,12 +125,19 @@ match @moonspec.parse_mgf(mgf_text) {
 }
 ```
 
-## 算法说明
+## 算法说明与引用
 
-- **峰匹配**：`a` 的峰按强度降序处理，每个峰取容差内最近的未用 `b` 峰（贪心匹配，复杂度 O(n·m)，适合中小谱图；大库检索加速见路线图）。
+- **峰匹配**：`a` 的峰按强度降序处理，每个峰取容差内最近的未用 `b` 峰（贪心一对一匹配，复杂度 O(n·m)，n、m 为两谱峰数）。
 - **余弦**：匹配峰强度点积 / 两谱 L2 范数之积。强度按传入值使用，常规流程先 `preprocess` 做 sqrt 变换。
 - **修正余弦**：匹配条件额外允许 `|mz_a + (precursor_b - precursor_a) - mz_b| <= tolerance`。
-- **谱熵相似度**：两谱各自归一化到总强度 1，匹配峰取平均、未匹配峰减半合并，`score = 1 - (2·H_merged - H_a - H_b) / ln(4)`。相同谱得 1，无重叠谱近 0。
+- **谱熵相似度**：两谱各自归一化到总强度 1，匹配峰取平均、未匹配峰减半合并，`score = 1 - (2·H_merged - H_a - H_b) / ln(4)`。相同谱得 1，无重叠谱近 0。公式出自 Li et al., "Spectral entropy outperforms MS/MS dot product similarity for small-molecule compound identification", *Nature Methods* 18, 1524–1531 (2021)。
+- **修正余弦**：源于 GNPS 分子网络中用于类似物发现的 modified cosine（Watrous et al., *PNAS* 109, E1743–E1751, 2012）。
+
+## 性能说明
+
+- 单对相似度：峰匹配 O(n·m)，中小谱图（百峰量级）为微秒到毫秒量级。
+- 暴力检索 `search_library`：对库中每条谱各算一次余弦，O(L·n·m)（L 为库大小），适合中小谱库或一次性查询。
+- 倒排索引 `build_index` + `SpectralIndex::search`：建索引 O(库总峰数)；查询只对共享碎片 m/z 分桶的候选谱打分，候选集通常远小于全库，适合大库反复查询。分桶宽度 `bin_width` 越小剪枝越强、索引条目越多，默认 1.0 Da。
 
 ## 测试
 
@@ -109,12 +145,11 @@ match @moonspec.parse_mgf(mgf_text) {
 moon test
 ```
 
-单元测试覆盖 MGF 解析与报错、预处理、三种相似度（可手算小例子，如余弦 (3,4)·(4,3) = 0.96、两等强峰谱熵 = ln 2）、检索过滤与排序。
+单元测试覆盖 MGF / MSP 解析与报错、预处理、峰合并与去噪、三种相似度（可手算小例子，如余弦 (3,4)·(4,3) = 0.96、两等强峰谱熵 = ln 2）、检索过滤与排序、倒排索引与暴力检索的分数一致性，以及空谱图、单峰、容差边界等边界情况。
 
 ## 路线图
 
-- mzML / MSP 格式解析
-- 倒排索引检索加速（大谱库）
+- mzML 格式解析
 - 更多相似度（加权余弦、MS2DeepScore 风格嵌入接口）
 - 发布到 mooncakes
 
