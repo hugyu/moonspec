@@ -4,6 +4,23 @@ All notable changes to MoonSpec are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow semantic versioning.
 
+## [0.4.0] - 2026-12-27
+
+### Added
+
+- `parse_mzml` extracts MS2 spectra and precursor metadata from mzML with
+  uncompressed Base64 little-endian 64-bit float peak arrays. It reports zlib
+  compression as unsupported. The CLI accepts mzML files by extension.
+- `write_mgf` serializes spectra to MGF. A round-trip test checks exact
+  preservation of parsed metadata and finite peak values.
+- A synthetic mzML example and native benchmarks for cosine similarity,
+  brute-force search, and indexed search.
+
+### Changed
+
+- Decimal parsing now rounds to the nearest representable float to preserve
+  exact values across MGF round trips.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
