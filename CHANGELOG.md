@@ -4,6 +4,19 @@ All notable changes to MoonSpec are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow semantic versioning.
 
+## [0.8.0] - 2026-12-27
+
+### Added
+
+- `score_detailed` reports one-to-one direct and shifted peak pairs, counts and per-spectrum intensity coverage. Optional symmetric mode uses a canonical greedy direction. Existing scoring signatures and defaults are unchanged.
+- GNPS leave-one-out and deterministic perturbation experiments with clean and noisy top-1 results.
+- Local SVG mirror plot with four example comparisons and a rebuilt JavaScript bundle.
+- Little-endian 32-bit mzML floating-point arrays with and without zlib compression.
+
+### Changed
+
+- Cache spectrum norms and peak order during retrieval, search m/z tolerance windows by binary search, and maintain Top-K hits with a heap. Equal scores favor earlier library records.
+
 ## [0.7.0] - 2026-12-27
 
 ### Fixed

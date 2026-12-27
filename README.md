@@ -4,14 +4,15 @@ MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 
 小分子串联质谱的谱图相似度计算与谱库检索，是质谱预测、化合物鉴定等研究反复用到的基础能力，但 MoonBit 生态里目前没有对应的库。MoonSpec 把这块补上：解析 MGF / MSP / mzML 格式谱图、导出 MGF，做峰合并、去噪、过滤与强度归一化，计算余弦相似度、修正余弦相似度、谱熵相似度和 Tanimoto 相似度，并支持按前体 m/z 过滤的 Top-K 谱库检索（含倒排索引加速）。纯计算、无第三方服务依赖，clone 下来即可跑测试和演示。
 
-- [mooncakes 已发布版本 v0.6.0](https://mooncakes.io/docs/hugyu/moonspec) · 当前源码 v0.7.0 · `moon test` 36/36 通过。
+- [mooncakes 已发布版本 v0.6.0](https://mooncakes.io/docs/hugyu/moonspec) · 当前源码 v0.8.0 · `moon test` 41/41 通过。
 - [GNPS 自检索验证](validation/RESULTS.md)中，500 条谱图全部解析成功。两种检索方法的 Top-1 原谱命中率均为 98.0%，原谱或同名化合物命中率均为 98.4%。查询谱本身也在库中，这些结果不能用来估计未知样品的鉴定准确率。
+- 留一检索排除原谱后，同名 Top-1 命中 117/500（23.4%）；仅统计库中有其他同名记录的查询为 117/203（57.6%）。随机丢峰、改变强度并加入噪声峰后，原谱在库时精确命中率从 98.0% 降至 88.8%，留一同名命中率从 23.4% 变为 23.8%。名称仅用作化合物身份的近似标记。
 
 ## 功能
 
 - **MGF 解析**：`BEGIN IONS` / `END IONS` 块，`TITLE=` / `PEPMASS=` / `CHARGE=` 头部与 `mz intensity` 峰行；未知头部忽略，格式错误返回带行号的 `Err`，不崩溃。
 - **MSP 解析**：NIST / MassBank 文本格式，`Name:` / `PrecursorMZ:` / `Charge:` / `Num Peaks:` 头部（大小写不敏感），支持一行多个 `;` 分隔的峰对与峰注释，并校验声明峰数。
-- **mzML 解析**：提取 MS2 谱图和所选离子的前体 m/z、电荷，读取未压缩或经 zlib 压缩的 Base64 小端 64 位浮点峰数组。
+- **mzML 解析**：提取 MS2 谱图和所选离子的前体 m/z、电荷，读取未压缩或经 zlib 压缩的 Base64 小端 32 / 64 位浮点峰数组。
 - **MGF 写出**：将谱图写为 MGF 文本，保留谱图与峰的顺序。
 - **谱图预处理**：去低强度峰（相对基峰比例）、Top-N 峰保留、sqrt 强度变换、L2 归一化，参数可配。
 - **峰合并与去噪**：容差内相近峰合并（强度求和、m/z 强度加权平均）、去除前体离子残留峰、按 m/z 范围过滤。
@@ -30,7 +31,7 @@ MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 
 - CLI 的 `compare`、`search`、`batch` 和内置演示使用默认预处理（基峰强度的 1% 为阈值，不限峰数，强度开平方）。CLI 的 `entropy`、浏览器演示和 GNPS 验证直接使用解析后的峰。
 - 相似度计算忽略 m/z 或强度非有限、强度为负的峰。修正余弦仅在两个前体 m/z 均为有限正数时使用平移匹配。
-- [浏览器演示](demo/README.md)使用 MoonBit 编译的 JavaScript 在本地比较两条 MGF 谱图，计算余弦、修正余弦和谱熵相似度。
+- [浏览器演示](demo/README.md)使用 MoonBit 编译的 JavaScript 在本地比较两条 MGF 谱图，计算余弦、修正余弦和谱熵相似度。镜像图上方为查询谱，下方为参考谱，按直接匹配、平移匹配和未匹配着色，内置相同谱、结构类似物、无关谱和含噪谱四组示例。
 
 ## 安装
 
@@ -103,6 +104,7 @@ pub fn filter_mz_range(spec : Spectrum, min_mz : Double, max_mz : Double) -> Spe
 // 相似度（默认 m/z 容差 0.02，分数区间 [0, 1]）
 pub fn cosine_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
 pub fn modified_cosine_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
+pub fn score_detailed(query : Spectrum, reference : Spectrum, tolerance~ : Double = 0.02, modified~ : Bool = false, symmetric~ : Bool = false) -> ScoreDetails
 pub fn tanimoto_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
 pub fn spectral_entropy(spec : Spectrum) -> Double
 pub fn spectral_entropy_similarity(a : Spectrum, b : Spectrum, tolerance~ : Double = 0.02) -> Double
@@ -161,7 +163,7 @@ match @moonspec.parse_mgf(mgf_text) {
 
 ### mzML 读取与 MGF 写出
 
-`parse_mzml` 读取未带元素前缀、使用内联 `cvParam` 的 mzML 文件，跳过非 MS2 谱图。谱图 ID 用作标题，前体 m/z 和电荷取自第一个 `selectedIon`，缺省值均为 0。支持 Base64 中的空白。纯 MoonBit zlib 解码支持存储块、固定霍夫曼块和动态霍夫曼块，并验证 Adler-32 校验和。每个 zlib 数组的解压上限为 64 MiB，存在 `defaultArrayLength` 时也受声明长度限制。Numpress 压缩、zlib 预置字典和 32 位浮点数组会返回错误。
+`parse_mzml` 读取未带元素前缀、使用内联 `cvParam` 的 mzML 文件，跳过非 MS2 谱图。谱图 ID 用作标题，前体 m/z 和电荷取自第一个 `selectedIon`，缺省值均为 0。支持 Base64 中的空白。纯 MoonBit zlib 解码支持存储块、固定霍夫曼块和动态霍夫曼块，并验证 Adler-32 校验和。每个 zlib 数组的解压上限为 64 MiB，存在 `defaultArrayLength` 时也受声明长度限制。Numpress 压缩和 zlib 预置字典会返回错误。
 
 合成示例 `examples/library.mzML` 的 MS2 谱图 `scan=2` 前体 m/z 为 500.25，电荷为 2，峰为 (100.0, 1000.0) 和 (200.5, 500.0)。可用 `write_mgf(spectra)` 将解析结果转换为 MGF。写出时标题内的换行会替换为空格，峰值应为有限数值。MGF 和 MSP 均保留电荷符号，支持 `2-` 和 `-2`。MGF 缺少 `TITLE=` 时使用 GNPS 的 `NAME=`。
 
@@ -208,33 +210,39 @@ B: [1]
 
 ## 算法说明与引用
 
-- **峰匹配**：`a` 的峰按强度降序处理，每个峰取容差内最近的未用 `b` 峰（贪心一对一匹配，复杂度 O(n·m)，n、m 为两谱峰数）。
+- **峰匹配**：`a` 的峰按强度降序处理，每个峰取容差内最近的未用 `b` 峰（贪心一对一匹配）。
 - **余弦**：匹配峰强度点积 / 两谱 L2 范数之积。强度按传入值使用，常规流程先 `preprocess` 做 sqrt 变换。
 - **修正余弦**：匹配条件额外允许 `|mz_a + (precursor_b - precursor_a) - mz_b| <= tolerance`。
 - **谱熵相似度**：两谱各自归一化到总强度 1，匹配峰取平均、未匹配峰减半合并，`score = 1 - (2·H_merged - H_a - H_b) / ln(4)`。相同谱得 1，无重叠谱近 0。公式出自 Li et al., "Spectral entropy outperforms MS/MS dot product similarity for small-molecule compound identification", *Nature Methods* 18, 1524–1531 (2021)。
 - **修正余弦**：源于 GNPS 分子网络中用于类似物发现的 modified cosine（Watrous et al., *PNAS* 109, E1743–E1751, 2012）。
 
+## 匹配详情与对称模式
+
+```moonbit
+let result = @moonspec.score_detailed(query, reference, modified=true, symmetric=true, tolerance=0.02)
+println(result.score)
+println(result.matched_count)
+```
+
+默认使用普通余弦和原有的查询优先贪心算法。设置 `modified=true` 允许前体差平移。设置 `symmetric=true` 后，按前体平移方向、峰数和原始峰序列确定统一的贪心匹配方向，交换输入仍得到相同分数。该算法不保证全局最优。`pairs` 保留查询与参考方向，含双方 m/z、原始强度、过滤无效峰后的索引和 `match_type`（`Direct` 或 `Shifted`）。`query_coverage` 和 `reference_coverage` 分别为各自匹配强度之和占总强度的比例，总强度为零时返回 0。
+
 ## 性能说明
 
-- 单对相似度：峰匹配 O(n·m)，中小谱图（百峰量级）为微秒到毫秒量级。
-- 暴力检索 `search_library`：对库中每条谱各算一次余弦，O(L·n·m)（L 为库大小），适合中小谱库或一次性查询。
-- 倒排索引 `build_index` + `SpectralIndex::search`：建索引 O(库总峰数)；查询只对共享碎片 m/z 分桶的候选谱打分，候选集通常远小于全库，适合大库反复查询。分桶宽度 `bin_width` 越小剪枝越强、索引条目越多，默认 1.0 Da。
+- 对 n 个查询峰，在按 m/z 排序的 m 个参考峰中二分查找容差窗口。排序后匹配开销为 O(n log m + w)，w 为所有窗口内检查的候选峰总数。密集窗口仍可能达到 O(n·m)。
+- `search_library` 在一次检索中复用查询谱的缩放强度、L2 范数及强度顺序。`build_index` 额外缓存参考谱的缩放强度、范数和 m/z 顺序，以内存换取重复查询速度。倒排索引先按分桶筛选候选谱，默认桶宽 1.0 Da。
+- 两种检索均使用有界堆保留 Top-K，分数相同时库索引较小者优先。负数 K 仍返回全部命中。
 
 ### 基准测试
 
-```bash
-moon bench --release --target native --no-parallelize
-```
+在同一环境使用 MoonBit 0.1.20261218 执行 `moon bench`，下表为各运行一次的均值。
 
-在 AMD EPYC 9D25 上使用 MoonBit 0.1.20261218 的 native release 构建，测得每次操作的平均耗时与标准差。
+| 操作 | v0.7.0 | v0.8.0 |
+| --- | ---: | ---: |
+| 余弦相似度（每谱 32 峰） | 6.67 µs | 4.16 µs |
+| 暴力检索（1,000 条谱图） | 6.41 ms | 1.62 ms |
+| 倒排索引检索（1,000 条谱图） | 72.70 µs | 18.73 µs |
 
-| 操作 | 平均耗时 ± 标准差 |
-| --- | ---: |
-| 余弦相似度（每谱 32 峰） | 4.29 ± 0.25 µs |
-| 暴力检索（1,000 条谱图） | 3.39 ± 0.12 ms |
-| 倒排索引检索（1,000 条谱图） | 39.98 ± 0.53 µs |
-
-合成谱库每谱 32 峰，共用同一前体 m/z。查询只与其中 10 条谱图共享碎片分桶，两种检索均使用默认参数（Top-10）。谱库生成和建索引在计时前完成。在此数据集上，索引查询约快 85 倍。
+合成谱库每谱 32 峰，共用同一前体 m/z。查询只与 10 条谱图共享碎片分桶，两种检索均使用默认 Top-10。建库与建索引不计时。在 [GNPS 样本](validation/RESULTS.md) 上，暴力检索快于索引检索，性能取决于候选谱分布和过滤条件。
 
 ## 测试
 
