@@ -20,6 +20,8 @@ pub fn neutral_loss_cosine_similarity(Spectrum, Spectrum, tolerance? : Double) -
 
 pub fn neutral_loss_spectrum(Spectrum) -> Spectrum
 
+pub fn neutral_mass(Double, Int32, String, isotope_index? : Int32) -> Double?
+
 pub fn parse_double(String) -> Double?
 
 pub fn parse_mgf(String) -> Result[Array[Spectrum], String]
@@ -41,6 +43,8 @@ pub fn spectral_entropy(Spectrum) -> Double
 pub fn spectral_entropy_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
 
 pub fn spectrum_to_json(Spectrum) -> String
+
+pub fn tanimoto_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
 
 pub fn write_mgf(Array[Spectrum]) -> String
 

@@ -435,3 +435,49 @@ test "search JSON preserves hit order and original library indices" {
   assert_eq(@moonspec.search_results_to_json(hits), expected)
   assert_eq(@moonspec.search_results_to_json([]), "[]")
 }
+
+///|
+test "binary Tanimoto overlap, tolerance, and duplicate positions" {
+  let a = @moonspec.Spectrum::new("a", 0.0, 0, [
+    @moonspec.Peak::new(200.0, 1.0),
+    @moonspec.Peak::new(100.0, 999.0),
+    @moonspec.Peak::new(100.0, 3.0),
+    @moonspec.Peak::new(300.0, 0.0),
+  ])
+  let b = @moonspec.Spectrum::new("b", 0.0, 0, [
+    @moonspec.Peak::new(100.125, 2.0),
+    @moonspec.Peak::new(100.25, 4.0),
+    @moonspec.Peak::new(300.0, 5.0),
+  ])
+  let empty = @moonspec.Spectrum::new("", 0.0, 0, [])
+  // Two positions versus three, with one match, gives 1 / (2 + 3 - 1).
+  assert_eq(@moonspec.tanimoto_similarity(a, b, tolerance=0.125), 0.25)
+  assert_eq(@moonspec.tanimoto_similarity(b, a, tolerance=0.125), 0.25)
+  assert_eq(@moonspec.tanimoto_similarity(a, b), 0.0)
+  assert_eq(@moonspec.tanimoto_similarity(a, a), 1.0)
+  assert_eq(@moonspec.tanimoto_similarity(a, empty), 0.0)
+  assert_eq(@moonspec.tanimoto_similarity(empty, empty), 0.0)
+}
+
+///|
+test "adduct annotation recovers neutral mass in either polarity" {
+  for
+    (mz, charge, adduct, isotope_index) in [
+      (101.00727647, 1, "[M+H]+", 0),
+      (122.98922070, 1, "[M+Na]+", 0),
+      (138.96315791, 1, "[M+K]+", 0),
+      (118.03382555, 1, "[M+NH4]+", 0),
+      (98.99272353, -1, "[M-H]-", 0),
+      (134.96940126, -1, "[M+Cl]-", 0),
+      (51.50895388, 2, "[M+2H]2+", 1),
+      (48.99272353, -2, "[M-2H]2-", 0),
+    ] {
+    let mass = @moonspec.neutral_mass(mz, charge, adduct, isotope_index~).unwrap()
+    assert_true((mass - 100.0).abs() < 0.000001)
+  }
+  assert_eq(@moonspec.neutral_mass(99.0, 1, "[M-H]-"), None)
+  assert_eq(@moonspec.neutral_mass(99.0, 0, "[M+H]+"), None)
+  assert_eq(@moonspec.neutral_mass(99.0, 1, "unknown"), None)
+  assert_eq(@moonspec.neutral_mass(0.5, 1, "[M+H]+"), None)
+  assert_eq(@moonspec.neutral_mass(99.0, 1, "[M+H]+", isotope_index=-1), None)
+}
