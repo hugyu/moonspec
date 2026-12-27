@@ -9,7 +9,7 @@
 ///   moon run cmd/main -- --help
 ///   moon run cmd/main            (embedded demo)
 ///
-/// Input files may be MGF or MSP; the format is chosen by extension.
+/// Input files may be MGF, MSP, or mzML; the format is chosen by extension.
 
 ///|
 async fn read_or_exit(path : String) -> String {
@@ -38,9 +38,12 @@ fn has_suffix(s : String, suffix : String) -> Bool {
 
 ///|
 fn parse_or_exit(text : String, path : String) -> Array[@moonspec.Spectrum] {
-  // Format is chosen by file extension: .msp is MSP, anything else MGF.
   let parsed = if has_suffix(path, ".msp") || has_suffix(path, ".MSP") {
     @moonspec.parse_msp(text)
+  } else if has_suffix(path, ".mzML") ||
+    has_suffix(path, ".mzml") ||
+    has_suffix(path, ".MZML") {
+    @moonspec.parse_mzml(text)
   } else {
     @moonspec.parse_mgf(text)
   }
@@ -82,15 +85,13 @@ fn print_compare(a : @moonspec.Spectrum, b : @moonspec.Spectrum) -> Unit {
 ///|
 fn print_search(
   query : @moonspec.Spectrum,
-  library : Array[@moonspec.Spectrum],
+  index : @moonspec.SpectralIndex,
   top_k : Int32,
 ) -> Unit {
   let pq = prepared(query)
-  let prepared_library = library.map(prepared)
-  let index = @moonspec.build_index(prepared_library)
   let hits = index.search(pq, top_k~)
   println("query: \{query.title()} (precursor \{query.precursor_mz()})")
-  println("library size: \{library.length()}, showing top \{hits.length()}")
+  println("library size: \{index.size()}, showing top \{hits.length()}")
   for i in 0..<hits.length() {
     let h = hits[i]
     println(
@@ -111,7 +112,7 @@ fn print_usage() -> Unit {
   )
   println("  --help                           this help")
   println("  (no arguments)                   embedded demo")
-  println("Input files may be MGF or MSP (chosen by extension).")
+  println("Input files may be MGF, MSP, or mzML (chosen by extension).")
 }
 
 ///|
@@ -138,19 +139,19 @@ async fn main {
     let library = parse_or_exit(read_or_exit(args[3]), args[3])
     let mut top_k = 3
     if args.length() >= 5 {
-      match @moonspec.parse_double(args[4]) {
-        Some(v) => top_k = v.to_int()
-        None => {
+      top_k = @string.parse_int(args[4], radix=10) catch {
+        _ => {
           println("error: invalid top_k: \{args[4]}")
           @env.exit(1)
         }
       }
     }
+    let index = @moonspec.build_index(library.map(prepared))
     for i in 0..<queries.length() {
       if i > 0 {
         println("")
       }
-      print_search(queries[i], library, top_k)
+      print_search(queries[i], index, top_k)
     }
   } else if args.length() >= 4 && args[1] == "compare" {
     let a = parse_or_exit(read_or_exit(args[2]), args[2])
@@ -169,15 +170,14 @@ async fn main {
     }
     let mut top_k = 10
     if args.length() >= 5 {
-      match @moonspec.parse_double(args[4]) {
-        Some(v) => top_k = v.to_int()
-        None => {
+      top_k = @string.parse_int(args[4], radix=10) catch {
+        _ => {
           println("error: invalid top_k: \{args[4]}")
           @env.exit(1)
         }
       }
     }
-    print_search(query[0], library, top_k)
+    print_search(query[0], @moonspec.build_index(library.map(prepared)), top_k)
   } else if args.length() <= 1 {
     let query_text =
       #|BEGIN IONS
@@ -214,7 +214,7 @@ async fn main {
     let library = parse_or_exit(library_text, "<embedded library>")
     print_compare(query[0], library[0])
     println("")
-    print_search(query[0], library, 10)
+    print_search(query[0], @moonspec.build_index(library.map(prepared)), 10)
   } else {
     print_usage()
     @env.exit(1)
