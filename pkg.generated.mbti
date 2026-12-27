@@ -12,6 +12,8 @@ pub fn parse_double(String) -> Double?
 
 pub fn parse_mgf(String) -> Result[Array[Spectrum], String]
 
+pub fn parse_msp(String) -> Result[Array[Spectrum], String]
+
 pub fn preprocess(Spectrum, min_relative_intensity? : Double, top_n? : Int32, sqrt_transform? : Bool) -> Spectrum
 
 pub fn search_library(Spectrum, Array[Spectrum], top_k? : Int32, precursor_tolerance? : Double, fragment_tolerance? : Double) -> Array[SearchHit]
