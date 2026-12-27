@@ -1,0 +1,7 @@
+import {
+  "hugyu/moonspec",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "js"
