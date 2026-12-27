@@ -177,3 +177,93 @@ test "parse_msp reports errors instead of crashing" {
     Err(_) => ()
   }
 }
+
+///|
+test "empty and single-peak spectra behave sanely" {
+  let empty = spec("empty", 500.0, [])
+  let one = spec("one", 500.0, [(100.0, 5.0)])
+  // Similarity against an empty spectrum is 0, never NaN.
+  assert_true(close(@moonspec.cosine_similarity(empty, one), 0.0))
+  assert_true(close(@moonspec.cosine_similarity(empty, empty), 0.0))
+  assert_true(close(@moonspec.modified_cosine_similarity(empty, one), 0.0))
+  assert_true(close(@moonspec.spectral_entropy(empty), 0.0))
+  assert_true(close(@moonspec.spectral_entropy_similarity(empty, one), 0.0))
+  // A single peak compared with itself scores 1.
+  assert_true(close(@moonspec.cosine_similarity(one, one), 1.0))
+  assert_true(close(@moonspec.spectral_entropy_similarity(one, one), 1.0))
+  // Preprocessing and normalization keep empty spectra empty.
+  assert_eq(@moonspec.preprocess(empty).peaks().length(), 0)
+  assert_eq(@moonspec.l2_normalize(empty).peaks().length(), 0)
+  // Zero-intensity peaks are dropped by preprocessing.
+  let zeros = spec("zeros", 500.0, [(100.0, 0.0), (200.0, 0.0)])
+  assert_eq(@moonspec.preprocess(zeros).peaks().length(), 0)
+}
+
+///|
+test "tolerance boundary and one-to-one peak matching" {
+  let a = spec("a", 500.0, [(100.0, 1.0)])
+  // Offset exactly at the tolerance still matches.
+  let at_edge = spec("edge", 500.0, [(100.02, 1.0)])
+  assert_true(close(@moonspec.cosine_similarity(a, at_edge), 1.0))
+  // Offset beyond the tolerance does not match.
+  let outside = spec("out", 500.0, [(100.021, 1.0)])
+  assert_true(close(@moonspec.cosine_similarity(a, outside), 0.0))
+  // A wider tolerance rescues the match.
+  assert_true(
+    close(@moonspec.cosine_similarity(a, outside, tolerance=0.05), 1.0),
+  )
+  // Each peak of b is used at most once: two a-peaks near one b-peak
+  // can only match it once, so the score stays below 1.
+  // a = (1, 1) at 100.0/100.01, b = (1) at 100.005.
+  // dot = 1, norms sqrt(2) and 1, cosine = 1/sqrt(2) = 0.7071...
+  let dup = spec("dup", 500.0, [(100.0, 1.0), (100.01, 1.0)])
+  let single = spec("single", 500.0, [(100.005, 1.0)])
+  assert_true(
+    close(@moonspec.cosine_similarity(dup, single), 0.7071067811865476),
+  )
+}
+
+///|
+test "search_library edge cases" {
+  let query = spec("q", 500.0, [(100.0, 3.0), (200.0, 4.0)])
+  // Empty library: no hits.
+  assert_eq(@moonspec.search_library(query, []).length(), 0)
+  // top_k = 0 returns nothing; top_k larger than the library is fine.
+  let library = [spec("only", 500.0, [(100.0, 3.0), (200.0, 4.0)])]
+  assert_eq(@moonspec.search_library(query, library, top_k=0).length(), 0)
+  assert_eq(@moonspec.search_library(query, library, top_k=99).length(), 1)
+  // Negative precursor tolerance disables precursor filtering.
+  let far = [spec("far", 900.0, [(100.0, 3.0), (200.0, 4.0)])]
+  assert_eq(@moonspec.search_library(query, far).length(), 0)
+  let unfiltered = @moonspec.search_library(
+    query,
+    far,
+    precursor_tolerance=-1.0,
+  )
+  assert_eq(unfiltered.length(), 1)
+  assert_true(close(unfiltered[0].score(), 1.0))
+  assert_eq(unfiltered[0].index(), 0)
+}
+
+///|
+test "parse_mgf tolerates unknown headers and CRLF" {
+  let text = "BEGIN IONS\r\nTITLE=x\r\nRTINSECONDS=123\r\nPEPMASS=500.0\r\n" +
+    "SCANS=42\r\n100.0 10\r\nEND IONS\r\n"
+  match @moonspec.parse_mgf(text) {
+    Ok(spectra) => {
+      assert_eq(spectra.length(), 1)
+      assert_eq(spectra[0].title(), "x")
+      assert_eq(spectra[0].peaks().length(), 1)
+    }
+    Err(e) => assert_true(false, msg=e)
+  }
+  // Empty input parses to zero spectra, not an error.
+  match @moonspec.parse_mgf("") {
+    Ok(spectra) => assert_eq(spectra.length(), 0)
+    Err(e) => assert_true(false, msg=e)
+  }
+  match @moonspec.parse_msp("") {
+    Ok(spectra) => assert_eq(spectra.length(), 0)
+    Err(e) => assert_true(false, msg=e)
+  }
+}
