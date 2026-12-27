@@ -461,53 +461,108 @@ pub fn l2_normalize(spec : Spectrum) -> Spectrum {
 // ---------------------------------------------------------------------------
 
 ///|
-/// Greedily match peaks of `a` to unused peaks of `b`.
-///
-/// A peak `pa` can match `pb` when `|pa.mz - pb.mz| <= tolerance`, or, when
-/// `shift` is non-zero (modified cosine), when
-/// `|pa.mz + shift - pb.mz| <= tolerance`. Peaks of `a` are processed in
-/// decreasing intensity and each takes its closest available partner.
-/// Returns matched index pairs `(index_in_a, index_in_b)`.
+priv struct Prepared {
+  raw : Array[Peak]
+  peaks : Array[Peak]
+  norm : Double
+  mut order : Array[Int32]?
+  by_mz : Array[Int32]
+}
+
+///|
+fn prepare(spec : Spectrum) -> Prepared {
+  let raw = if spec.peaks.all(valid_peak) {
+    spec.peaks
+  } else {
+    spec.peaks.filter(valid_peak)
+  }
+  let scaled = scaled_peaks(spec)
+  let by_mz = Array::makei(raw.length(), i => i)
+  for i in 1..<raw.length() {
+    if raw[i].mz < raw[i - 1].mz {
+      by_mz.sort_by((x, y) => raw[x].mz.compare(raw[y].mz))
+      break
+    }
+  }
+  { raw, order: None, peaks: scaled.peaks, norm: l2_norm(scaled), by_mz, }
+}
+
+// Binary search by signed distance so the boundary uses the same
+// floating point subtraction as the final tolerance check.
+
+///|
+fn nearest(
+  b : Prepared,
+  used : Array[Bool],
+  target : Double,
+  tolerance : Double,
+) -> Int32 {
+  let mut lo = 0
+  let mut hi = b.peaks.length()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if target - b.peaks[b.by_mz[mid]].mz > tolerance {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  let mut best = -1
+  let mut distance = tolerance + 1.0
+  for k in lo..<b.peaks.length() {
+    let j = b.by_mz[k]
+    let d = abs_d(target - b.peaks[j].mz)
+    if d > tolerance {
+      break
+    }
+    if !used[j] &&
+      d <= tolerance &&
+      (d < distance || (d == distance && j < best)) {
+      best = j
+      distance = d
+    }
+  }
+  best
+}
+
+///|
 fn match_peaks(
-  a : Spectrum,
-  b : Spectrum,
+  a : Prepared,
+  b : Prepared,
   tolerance : Double,
   shift : Double,
 ) -> Array[(Int32, Int32)] {
-  let order : Array[Int32] = []
-  for i in 0..<a.peaks.length() {
-    order.push(i)
+  let order = match a.order {
+    Some(indices) => indices
+    None => {
+      let order = Array::makei(a.peaks.length(), i => i)
+      order.sort_by((x, y) => a.peaks[y].intensity.compare(a.peaks[x].intensity))
+      a.order = Some(order)
+      order
+    }
   }
-  order.sort_by(fn(x, y) { a.peaks[y].intensity.compare(a.peaks[x].intensity) })
-  let used : Array[Bool] = []
-  for _ in 0..<b.peaks.length() {
-    used.push(false)
-  }
-  let pairs : Array[(Int32, Int32)] = []
+  let used = Array::make(b.peaks.length(), false)
+  let pairs = []
   for i in order {
-    let pa = a.peaks[i]
-    let mut best = -1
-    let mut best_dist = tolerance + 1.0
-    for j in 0..<b.peaks.length() {
-      if used[j] {
-        continue
-      }
-      let pb = b.peaks[j]
-      let d1 = abs_d(pa.mz - pb.mz)
-      let d2 = if shift != 0.0 {
-        abs_d(pa.mz + shift - pb.mz)
-      } else {
-        tolerance + 1.0
-      }
-      let d = if d1 < d2 { d1 } else { d2 }
-      if d <= tolerance && d < best_dist {
-        best = j
-        best_dist = d
+    let mz = a.peaks[i].mz
+    let mut j = nearest(b, used, mz, tolerance)
+    if shift != 0.0 {
+      let k = nearest(b, used, mz + shift, tolerance)
+      if k >= 0 {
+        if j < 0 {
+          j = k
+        } else {
+          let d = abs_d(mz - b.peaks[j].mz)
+          let e = abs_d(mz + shift - b.peaks[k].mz)
+          if e < d || (e == d && k < j) {
+            j = k
+          }
+        }
       }
     }
-    if best >= 0 {
-      used[best] = true
-      pairs.push((i, best))
+    if j >= 0 {
+      used[j] = true
+      pairs.push((i, j))
     }
   }
   pairs
@@ -523,55 +578,83 @@ fn l2_norm(spec : Spectrum) -> Double {
 }
 
 ///|
-fn cosine_with_shift(
-  a : Spectrum,
-  b : Spectrum,
+#derive(Eq)
+pub(all) enum MatchType {
+  Direct
+  Shifted
+}
+
+///|
+pub struct PeakMatch {
+  query_mz : Double
+  reference_mz : Double
+  query_intensity : Double
+  reference_intensity : Double
+  query_index : Int32
+  reference_index : Int32
+  match_type : MatchType
+}
+
+///|
+pub struct ScoreDetails {
+  score : Double
+  pairs : Array[PeakMatch]
+  matched_count : Int32
+  query_coverage : Double
+  reference_coverage : Double
+}
+
+///|
+fn score_pairs(
+  a : Prepared,
+  b : Prepared,
+  pairs : Array[(Int32, Int32)],
+) -> Double {
+  if a.norm == 0.0 || b.norm == 0.0 {
+    return 0.0
+  }
+  let mut dot = 0.0
+  for (i, j) in pairs {
+    dot += a.peaks[i].intensity * b.peaks[j].intensity
+  }
+  (dot / (a.norm * b.norm)).min(1.0)
+}
+
+///|
+fn fast_score(
+  a : Prepared,
+  b : Prepared,
   tolerance : Double,
   shift : Double,
 ) -> Double {
-  let a = scaled_peaks(a)
-  let b = scaled_peaks(b)
-  let na = l2_norm(a)
-  let nb = l2_norm(b)
-  if na <= 0.0 || nb <= 0.0 {
-    return 0.0
+  score_pairs(a, b, match_peaks(a, b, tolerance, shift))
+}
+
+// Canonical direction makes even ambiguous greedy assignments reversible.
+
+///|
+fn reverse_order(a : Prepared, b : Prepared, shift : Double) -> Bool {
+  if shift != 0.0 {
+    return shift < 0.0
   }
-  let pairs = match_peaks(a, b, tolerance, shift)
-  let mut dot = 0.0
-  for pair in pairs {
-    dot = dot + a.peaks[pair.0].intensity * b.peaks[pair.1].intensity
+  if a.raw.length() != b.raw.length() {
+    return a.raw.length() > b.raw.length()
   }
-  let score = dot / (na * nb)
-  if score > 1.0 {
-    1.0
-  } else if score < 0.0 {
-    0.0
-  } else {
-    score
+  for i, p in a.raw {
+    let q = b.raw[i]
+    if p.mz != q.mz {
+      return p.mz > q.mz
+    }
+    if p.intensity != q.intensity {
+      return p.intensity > q.intensity
+    }
   }
+  false
 }
 
 ///|
-/// Cosine similarity with m/z tolerance peak matching.
-/// Intensities are used as given (apply `preprocess` first for the usual
-/// sqrt transform); the score is in `[0, 1]`.
-pub fn cosine_similarity(
-  a : Spectrum,
-  b : Spectrum,
-  tolerance~ : Double = 0.02,
-) -> Double {
-  cosine_with_shift(a, b, tolerance, 0.0)
-}
-
-///|
-/// Modified cosine similarity: peaks may also match after shifting by the
-/// precursor m/z difference, which accounts for neutral losses / analogs.
-pub fn modified_cosine_similarity(
-  a : Spectrum,
-  b : Spectrum,
-  tolerance~ : Double = 0.02,
-) -> Double {
-  let shift = if a.precursor_mz.is_finite() &&
+fn precursor_shift(a : Spectrum, b : Spectrum) -> Double {
+  if a.precursor_mz.is_finite() &&
     a.precursor_mz > 0.0 &&
     b.precursor_mz.is_finite() &&
     b.precursor_mz > 0.0 {
@@ -579,7 +662,90 @@ pub fn modified_cosine_similarity(
   } else {
     0.0
   }
-  cosine_with_shift(a, b, tolerance, shift)
+}
+
+///|
+fn coverage(a : Prepared, matched : Double) -> Double {
+  let mut total = 0.0
+  for p in a.peaks {
+    total += p.intensity
+  }
+  if total > 0.0 {
+    (matched / total).min(1.0)
+  } else {
+    0.0
+  }
+}
+
+///|
+/// Match indices refer to valid peaks in input order. Coverage is a fraction
+/// of summed intensity on each side. Symmetry uses canonical greedy order.
+pub fn score_detailed(
+  query : Spectrum,
+  reference : Spectrum,
+  tolerance~ : Double = 0.02,
+  modified~ : Bool = false,
+  symmetric~ : Bool = false,
+) -> ScoreDetails {
+  let q = prepare(query)
+  let r = prepare(reference)
+  let delta = if modified { precursor_shift(query, reference) } else { 0.0 }
+  let flip = symmetric && reverse_order(q, r, delta)
+  let (a, b, shift) = if flip { (r, q, -delta) } else { (q, r, delta) }
+  let indices = match_peaks(a, b, tolerance, shift)
+  let mut qa = 0.0
+  let mut rb = 0.0
+  let pairs = []
+  for (x, y) in indices {
+    let (i, j) = if flip { (y, x) } else { (x, y) }
+    let p = q.raw[i]
+    let t = r.raw[j]
+    qa += q.peaks[i].intensity
+    rb += r.peaks[j].intensity
+    let mz = a.raw[x].mz
+    let target = b.raw[y].mz
+    let match_type = if abs_d(mz + shift - target) < abs_d(mz - target) {
+      Shifted
+    } else {
+      Direct
+    }
+    pairs.push(PeakMatch::{
+      query_mz: p.mz,
+      reference_mz: t.mz,
+      query_intensity: p.intensity,
+      reference_intensity: t.intensity,
+      query_index: i,
+      reference_index: j,
+      match_type,
+    })
+  }
+  {
+    score: score_pairs(a, b, indices),
+    pairs,
+    matched_count: pairs.length(),
+    query_coverage: coverage(q, qa),
+    reference_coverage: coverage(r, rb),
+  }
+}
+
+///|
+/// Cosine with greedy one-to-one fragment matching.
+pub fn cosine_similarity(
+  a : Spectrum,
+  b : Spectrum,
+  tolerance~ : Double = 0.02,
+) -> Double {
+  fast_score(prepare(a), prepare(b), tolerance, 0.0)
+}
+
+///|
+/// Allow matches shifted by the precursor difference.
+pub fn modified_cosine_similarity(
+  a : Spectrum,
+  b : Spectrum,
+  tolerance~ : Double = 0.02,
+) -> Double {
+  fast_score(prepare(a), prepare(b), tolerance, precursor_shift(a, b))
 }
 
 ///|
@@ -636,7 +802,7 @@ pub fn spectral_entropy_similarity(
   if total_a <= 0.0 || total_b <= 0.0 {
     return 0.0
   }
-  let pairs = match_peaks(a, b, tolerance, 0.0)
+  let pairs = match_peaks(prepare(a), prepare(b), tolerance, 0.0)
   let matched_a : Array[Bool] = []
   let matched_b : Array[Bool] = []
   for _ in 0..<a.peaks.length() {
@@ -706,30 +872,22 @@ pub fn search_library(
   precursor_tolerance~ : Double = 0.5,
   fragment_tolerance~ : Double = 0.02,
 ) -> Array[SearchHit] {
-  let hits : Array[SearchHit] = []
+  let heap : @priority_queue.PriorityQueue[(Double, Int32)] = Default::default()
+  let q = prepare(query)
   for i in 0..<library.length() {
     let cand = library[i]
     if precursor_tolerance >= 0.0 &&
       abs_d(cand.precursor_mz - query.precursor_mz) > precursor_tolerance {
       continue
     }
-    let score = cosine_similarity(query, cand, tolerance=fragment_tolerance)
-    hits.push({
-      index: i,
-      title: cand.title,
-      precursor_mz: cand.precursor_mz,
-      score,
-    })
-  }
-  hits.sort_by(fn(x, y) { y.score.compare(x.score) })
-  if top_k >= 0 && hits.length() > top_k {
-    let out : Array[SearchHit] = []
-    for i in 0..<top_k {
-      out.push(hits[i])
+    let score = fast_score(q, prepare(cand), fragment_tolerance, 0.0)
+
+    heap.push((-score, i))
+    if top_k >= 0 && heap.length() > top_k {
+      ignore(heap.pop())
     }
-    return out
   }
-  hits
+  ranked(heap, library)
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,6 +1189,7 @@ pub fn filter_mz_range(
 /// omitted rather than returned.
 pub struct SpectralIndex {
   library : Array[Spectrum]
+  priv cache : Array[Prepared]
   bin_width : Double
   // (bin, library index) pairs sorted by bin, one per spectrum per bin.
   entries : Array[(Int32, Int32)]
@@ -1071,7 +1230,12 @@ pub fn build_index(
     }
   }
   entries.sort_by(fn(x, y) { x.0.compare(y.0) })
-  { library: library.copy(), bin_width: width, entries, }
+  {
+    cache: library.map(prepare),
+    library: library.copy(),
+    bin_width: width,
+    entries,
+  }
 }
 
 ///|
@@ -1125,7 +1289,8 @@ pub fn SpectralIndex::search(
       i = i + 1
     }
   }
-  let hits : Array[SearchHit] = []
+  let heap : @priority_queue.PriorityQueue[(Double, Int32)] = Default::default()
+  let q = prepare(query)
   for i in 0..<self.library.length() {
     if !candidate[i] {
       continue
@@ -1135,25 +1300,16 @@ pub fn SpectralIndex::search(
       abs_d(cand.precursor_mz - query.precursor_mz) > precursor_tolerance {
       continue
     }
-    let score = cosine_similarity(query, cand, tolerance=fragment_tolerance)
-    if score > 0.0 {
-      hits.push({
-        index: i,
-        title: cand.title,
-        precursor_mz: cand.precursor_mz,
-        score,
-      })
+    let score = fast_score(q, self.cache[i], fragment_tolerance, 0.0)
+    if score <= 0.0 {
+      continue
+    }
+    heap.push((-score, i))
+    if top_k >= 0 && heap.length() > top_k {
+      ignore(heap.pop())
     }
   }
-  hits.sort_by(fn(x, y) { y.score.compare(x.score) })
-  if top_k >= 0 && hits.length() > top_k {
-    let out : Array[SearchHit] = []
-    for i in 0..<top_k {
-      out.push(hits[i])
-    }
-    return out
-  }
-  hits
+  ranked(heap, self.library)
 }
 
 ///|
@@ -1208,4 +1364,25 @@ pub fn tanimoto_similarity(
   } else {
     overlap.to_double() / union.to_double()
   }
+}
+
+// Max heap places the worst score (then highest library index) first.
+
+///|
+fn ranked(
+  heap : @priority_queue.PriorityQueue[(Double, Int32)],
+  library : Array[Spectrum],
+) -> Array[SearchHit] {
+  let hits = []
+  while heap.pop() is Some((negative, i)) {
+    let cand = library[i]
+    hits.push(SearchHit::{
+      index: i,
+      title: cand.title,
+      precursor_mz: cand.precursor_mz,
+      score: -negative,
+    })
+  }
+  hits.rev_in_place()
+  hits
 }

@@ -559,3 +559,65 @@ test "huge intensities preserve cosine, entropy and unit norm" {
   assert_true(close(@moonspec.spectral_entropy(a), 0.69314718))
   assert_true(close(@moonspec.spectral_entropy_similarity(a, b), 1.0))
 }
+
+///|
+test "detailed modified cosine reports original peaks and two coverage fractions" {
+  let a = spec("q", 300.0, [(150.0, 6.0), (100.0, 2.0), (200.0, 2.0)])
+  let b = spec("r", 314.0, [(100.0, 1.0), (164.0, 3.0), (250.0, 4.0)])
+  let d = @moonspec.score_detailed(a, b, modified=true)
+  assert_eq(d.score, @moonspec.modified_cosine_similarity(a, b))
+  assert_eq(d.matched_count, 2)
+  assert_true(d.pairs[0].match_type == Shifted)
+  assert_true(d.pairs[1].match_type == Direct)
+  let p = d.pairs[0]
+  assert_eq(
+    (p.query_mz, p.reference_mz, p.query_intensity, p.reference_intensity),
+    (150.0, 164.0, 6.0, 3.0),
+  )
+  assert_true(close(d.query_coverage, 0.8))
+  assert_true(close(d.reference_coverage, 0.5))
+  let rev = @moonspec.score_detailed(b, a, modified=true, symmetric=true)
+  assert_eq(rev.score, d.score)
+  assert_true(rev.pairs[0].match_type == Shifted)
+  assert_eq(rev.reference_coverage, d.query_coverage)
+}
+
+///|
+test "canonical matching resolves competition identically in either direction" {
+  let a = spec("", 1.0, [(100.01, 10.0), (100.0, 1.0)])
+  let b = spec("", 1.0, [(100.0, 2.0)])
+  assert_true(
+    @moonspec.cosine_similarity(a, b) != @moonspec.cosine_similarity(b, a),
+  )
+  let x = @moonspec.score_detailed(a, b, symmetric=true)
+  let y = @moonspec.score_detailed(b, a, symmetric=true)
+  assert_eq(x.matched_count, 1)
+  assert_eq(x.score, y.score)
+  assert_eq(x.pairs[0].query_index, y.pairs[0].reference_index)
+  assert_eq(x.query_coverage, y.reference_coverage)
+  let empty = @moonspec.score_detailed(a, spec("", 0.0, []))
+  assert_eq(
+    (empty.score, empty.reference_coverage, empty.matched_count),
+    (0.0, 0.0, 0),
+  )
+}
+
+///|
+test "bounded heap keeps best scores and earlier indices on ties" {
+  let q = spec("", 1.0, [(2.0, 1.0)])
+  let lib = [spec("", 1.0, [(2.0, 1.0), (1.0, 1.0)]), q, q, q]
+  let idx = @moonspec.build_index(lib)
+  for k in [0, 1, 2, -1] {
+    let expected = match k {
+      0 => []
+      1 => [1]
+      2 => [1, 2]
+      _ => [1, 2, 3, 0]
+    }
+    assert_eq(
+      @moonspec.search_library(q, lib, top_k=k).map(h => h.index()),
+      expected,
+    )
+    assert_eq(idx.search(q, top_k=k).map(h => h.index()), expected)
+  }
+}
