@@ -2,12 +2,14 @@
 
 MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 
-小分子串联质谱的谱图相似度计算与谱库检索，是质谱预测、化合物鉴定等研究反复用到的基础能力，但 MoonBit 生态里目前没有对应的库。MoonSpec 把这块补上：解析 MGF / MSP 格式谱图，做峰合并、去噪、过滤与强度归一化，计算余弦相似度、修正余弦相似度和谱熵相似度，并支持按前体 m/z 过滤的 Top-K 谱库检索（含倒排索引加速）。纯计算、无第三方服务依赖，clone 下来即可跑测试和演示。
+小分子串联质谱的谱图相似度计算与谱库检索，是质谱预测、化合物鉴定等研究反复用到的基础能力，但 MoonBit 生态里目前没有对应的库。MoonSpec 把这块补上：解析 MGF / MSP / mzML 格式谱图、导出 MGF，做峰合并、去噪、过滤与强度归一化，计算余弦相似度、修正余弦相似度和谱熵相似度，并支持按前体 m/z 过滤的 Top-K 谱库检索（含倒排索引加速）。纯计算、无第三方服务依赖，clone 下来即可跑测试和演示。
 
 ## 功能
 
 - **MGF 解析**：`BEGIN IONS` / `END IONS` 块，`TITLE=` / `PEPMASS=` / `CHARGE=` 头部与 `mz intensity` 峰行；未知头部忽略，格式错误返回带行号的 `Err`，不崩溃。
 - **MSP 解析**：NIST / MassBank 文本格式，`Name:` / `PrecursorMZ:` / `Charge:` / `Num Peaks:` 头部（大小写不敏感），支持一行多个 `;` 分隔的峰对与峰注释，并校验声明峰数。
+- **mzML 解析**：提取 MS2 谱图和所选离子的前体 m/z、电荷，读取未压缩的 Base64 小端 64 位浮点峰数组。
+- **MGF 写出**：将谱图写为 MGF 文本，保留谱图与峰的顺序。
 - **谱图预处理**：去低强度峰（相对基峰比例）、Top-N 峰保留、sqrt 强度变换、L2 归一化，参数可配。
 - **峰合并与去噪**：容差内相近峰合并（强度求和、m/z 强度加权平均）、去除前体离子残留峰、按 m/z 范围过滤。
 - **相似度**：
@@ -18,7 +20,7 @@ MoonBit 串联质谱（MS/MS）谱图相似度与检索库。
 - **聚类**：按余弦阈值贪心分组，返回各组的代表谱图和成员下标。
 - **JSON 导出**：将谱图与检索结果序列化为紧凑的 JSON 字符串。
 - **检索**：前体 m/z 窗口过滤 + 余弦排序的 Top-K 谱库搜索；倒排索引版只对与查询谱共享碎片 m/z 分桶的候选打分，大库更快（分数与暴力检索一致，零分谱省略）。
-- **CLI 演示**：两谱比较、谱库检索、批量查询、谱熵计算、`--help`、无参数内置演示；输入格式按扩展名自动识别 MGF / MSP。
+- **CLI 演示**：两谱比较、谱库检索、批量查询、谱熵计算、`--help`、无参数内置演示；输入格式按扩展名自动识别 MGF / MSP / mzML。
 
 ## 安装
 
@@ -43,6 +45,7 @@ moon run cmd/main -- compare examples/query.mgf examples/library.msp
 moon run cmd/main -- search examples/query.mgf examples/library.mgf 3
 moon run cmd/main -- batch examples/query.mgf examples/library.mgf 2
 moon run cmd/main -- entropy examples/query.mgf
+moon run cmd/main -- compare examples/library.mzML examples/library.mzML
 moon run cmd/main -- --help
 ```
 
@@ -72,6 +75,8 @@ library size: 4, showing top 1
 // 解析
 pub fn parse_mgf(text : String) -> Result[Array[Spectrum], String]
 pub fn parse_msp(text : String) -> Result[Array[Spectrum], String]
+pub fn parse_mzml(text : String) -> Result[Array[Spectrum], String]
+pub fn write_mgf(spectra : Array[Spectrum]) -> String
 
 // 预处理（默认：相对强度阈值 0.01、保留全部峰、sqrt 变换）
 pub fn preprocess(
@@ -139,6 +144,12 @@ match @moonspec.parse_mgf(mgf_text) {
 }
 ```
 
+### mzML 读取与 MGF 写出
+
+`parse_mzml` 读取未带元素前缀、使用内联 `cvParam` 的 mzML 文件，跳过非 MS2 谱图。谱图 ID 用作标题，前体 m/z 和电荷取自第一个 `selectedIon`，缺省值均为 0。支持 Base64 中的空白。zlib 或 Numpress 压缩的峰数组会返回错误。
+
+合成示例 `examples/library.mzML` 的 MS2 谱图 `scan=2` 前体 m/z 为 500.25，电荷为 2，峰为 (100.0, 1000.0) 和 (200.5, 500.0)。可用 `write_mgf(spectra)` 将解析结果转换为 MGF。写出时标题内的换行会替换为空格，峰值应为有限数值。现有 MGF 解析器将电荷读作绝对值。
+
 ### 中性丢失、聚类与 JSON 导出
 
 `neutral_loss_spectrum` 保留原谱图的标题、前体 m/z、电荷与入选碎片峰的强度，用 `precursor_mz - fragment_mz` 替换峰坐标并升序排列。仅保留正且有限的差值，前体 m/z 缺失、非正或非有限时返回空峰列表。`neutral_loss_cosine_similarity` 在这些差值上计算余弦相似度，任一丢失谱为空时返回 0。
@@ -184,17 +195,32 @@ B: [1]
 - 暴力检索 `search_library`：对库中每条谱各算一次余弦，O(L·n·m)（L 为库大小），适合中小谱库或一次性查询。
 - 倒排索引 `build_index` + `SpectralIndex::search`：建索引 O(库总峰数)；查询只对共享碎片 m/z 分桶的候选谱打分，候选集通常远小于全库，适合大库反复查询。分桶宽度 `bin_width` 越小剪枝越强、索引条目越多，默认 1.0 Da。
 
+### 基准测试
+
+```bash
+moon bench --release --target native --no-parallelize
+```
+
+在 AMD EPYC 9D25 上使用 MoonBit 0.1.20261218 的 native release 构建，测得每次操作的平均耗时与标准差。
+
+| 操作 | 平均耗时 ± 标准差 |
+| --- | ---: |
+| 余弦相似度（每谱 32 峰） | 4.29 ± 0.25 µs |
+| 暴力检索（1,000 条谱图） | 3.39 ± 0.12 ms |
+| 倒排索引检索（1,000 条谱图） | 39.98 ± 0.53 µs |
+
+合成谱库每谱 32 峰，共用同一前体 m/z。查询只与其中 10 条谱图共享碎片分桶，两种检索均使用默认参数（Top-10）。谱库生成和建索引在计时前完成。在此数据集上，索引查询约快 85 倍。
+
 ## 测试
 
 ```bash
 moon test
 ```
 
-单元测试覆盖 MGF / MSP 解析与报错、预处理、峰合并与去噪、各相似度的手算示例、检索过滤与排序、倒排索引与暴力检索的分数一致性，以及空谱图、单峰、容差边界等边界情况。聚类测试验证阈值边界与成员顺序，JSON 测试验证字段、转义及非有限数值。
+单元测试覆盖 MGF / MSP / mzML 解析与报错、MGF 往返一致性、预处理、峰合并与去噪、各相似度的手算示例、检索过滤与排序、倒排索引与暴力检索的分数一致性，以及空谱图、单峰、容差边界等边界情况。聚类测试验证阈值边界与成员顺序，JSON 测试验证字段、转义及非有限数值。
 
 ## 路线图
 
-- mzML 格式解析
 - 更多相似度（加权余弦、MS2DeepScore 风格嵌入接口）
 - 发布到 mooncakes
 

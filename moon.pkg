@@ -1,3 +1,10 @@
 import {
   "moonbitlang/core/math",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/html",
+  "moonbitlang/core/string",
 }
+
+import {
+  "moonbitlang/core/bench",
+} for "test"
