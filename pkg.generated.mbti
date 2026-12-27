@@ -26,6 +26,8 @@ pub fn parse_mgf(String) -> Result[Array[Spectrum], String]
 
 pub fn parse_msp(String) -> Result[Array[Spectrum], String]
 
+pub fn parse_mzml(String) -> Result[Array[Spectrum], String]
+
 pub fn preprocess(Spectrum, min_relative_intensity? : Double, top_n? : Int32, sqrt_transform? : Bool) -> Spectrum
 
 pub fn remove_precursor_peak(Spectrum, tolerance? : Double) -> Spectrum
@@ -39,6 +41,8 @@ pub fn spectral_entropy(Spectrum) -> Double
 pub fn spectral_entropy_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
 
 pub fn spectrum_to_json(Spectrum) -> String
+
+pub fn write_mgf(Array[Spectrum]) -> String
 
 // Errors
 

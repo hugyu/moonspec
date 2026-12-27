@@ -193,72 +193,21 @@ fn drop_prefix(s : String, prefix : String) -> String {
 /// Parse a decimal number such as `123.45`, `-1.2e3` or `2`.
 /// Returns `None` for anything else instead of raising.
 pub fn parse_double(s : String) -> Double? {
-  let a = trim(s).to_array()
-  let n = a.length()
-  if n == 0 {
+  let trimmed = trim(s)
+  // Keep the existing decimal grammar while rounding to the nearest Double.
+  guard trimmed.all(fn(c) {
+    c.is_ascii_digit() ||
+    c == '.' ||
+    c == '+' ||
+    c == '-' ||
+    c == 'e' ||
+    c == 'E'
+  }) else {
     return None
   }
-  let mut i = 0
-  let mut sign = 1.0
-  if a[i] == '-' {
-    sign = -1.0
-    i = i + 1
-  } else if a[i] == '+' {
-    i = i + 1
+  Some(@string.parse_double(trimmed)) catch {
+    _ => None
   }
-  let mut value = 0.0
-  let mut digits = 0
-  while i < n && a[i] >= '0' && a[i] <= '9' {
-    value = value * 10.0 + (a[i].to_int() - 48).to_double()
-    digits = digits + 1
-    i = i + 1
-  }
-  if i < n && a[i] == '.' {
-    i = i + 1
-    let mut frac = 0.1
-    while i < n && a[i] >= '0' && a[i] <= '9' {
-      value = value + (a[i].to_int() - 48).to_double() * frac
-      frac = frac * 0.1
-      digits = digits + 1
-      i = i + 1
-    }
-  }
-  if digits == 0 {
-    return None
-  }
-  if i < n && (a[i] == 'e' || a[i] == 'E') {
-    i = i + 1
-    let mut exp_sign = 1
-    if i < n && a[i] == '-' {
-      exp_sign = -1
-      i = i + 1
-    } else if i < n && a[i] == '+' {
-      i = i + 1
-    }
-    let mut exp = 0
-    let mut exp_digits = 0
-    while i < n && a[i] >= '0' && a[i] <= '9' {
-      exp = exp * 10 + (a[i].to_int() - 48)
-      exp_digits = exp_digits + 1
-      i = i + 1
-    }
-    if exp_digits == 0 {
-      return None
-    }
-    let mut scale = 1.0
-    for _ in 0..<exp {
-      scale = scale * 10.0
-    }
-    if exp_sign > 0 {
-      value = value * scale
-    } else {
-      value = value / scale
-    }
-  }
-  if i != n {
-    return None
-  }
-  Some(sign * value)
 }
 
 ///|
