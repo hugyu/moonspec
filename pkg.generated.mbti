@@ -1,0 +1,59 @@
+// Generated file, DON'T EDIT IT
+package "hugyu/moonspec"
+
+// Values
+pub fn cosine_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
+
+pub fn l2_normalize(Spectrum) -> Spectrum
+
+pub fn modified_cosine_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
+
+pub fn parse_double(String) -> Double?
+
+pub fn parse_mgf(String) -> Result[Array[Spectrum], String]
+
+pub fn preprocess(Spectrum, min_relative_intensity? : Double, top_n? : Int32, sqrt_transform? : Bool) -> Spectrum
+
+pub fn search_library(Spectrum, Array[Spectrum], top_k? : Int32, precursor_tolerance? : Double, fragment_tolerance? : Double) -> Array[SearchHit]
+
+pub fn spectral_entropy(Spectrum) -> Double
+
+pub fn spectral_entropy_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
+
+// Errors
+
+// Types and methods
+pub struct Peak {
+  mz : Double
+  intensity : Double
+}
+pub fn Peak::intensity(Self) -> Double
+pub fn Peak::mz(Self) -> Double
+pub fn Peak::new(Double, Double) -> Self
+
+pub struct SearchHit {
+  index : Int32
+  title : String
+  precursor_mz : Double
+  score : Double
+}
+pub fn SearchHit::index(Self) -> Int32
+pub fn SearchHit::precursor_mz(Self) -> Double
+pub fn SearchHit::score(Self) -> Double
+pub fn SearchHit::title(Self) -> String
+
+pub struct Spectrum {
+  title : String
+  precursor_mz : Double
+  charge : Int32
+  peaks : Array[Peak]
+}
+pub fn Spectrum::charge(Self) -> Int32
+pub fn Spectrum::new(String, Double, Int32, Array[Peak]) -> Self
+pub fn Spectrum::peaks(Self) -> Array[Peak]
+pub fn Spectrum::precursor_mz(Self) -> Double
+pub fn Spectrum::title(Self) -> String
+
+// Type aliases
+
+// Traits

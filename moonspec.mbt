@@ -1,0 +1,729 @@
+///|
+/// MoonSpec: MS/MS spectral similarity and retrieval for MoonBit.
+///
+/// A small, dependency-light library for tandem mass spectrometry:
+/// MGF parsing, spectrum preprocessing, cosine / modified cosine /
+/// spectral entropy similarity, and Top-K library search.
+///
+
+///|
+/// A single centroided peak: mass-to-charge ratio and intensity.
+pub struct Peak {
+  mz : Double
+  intensity : Double
+}
+
+///|
+pub fn Peak::new(mz : Double, intensity : Double) -> Peak {
+  { mz, intensity, }
+}
+
+///|
+pub fn Peak::mz(self : Peak) -> Double {
+  self.mz
+}
+
+///|
+pub fn Peak::intensity(self : Peak) -> Double {
+  self.intensity
+}
+
+///|
+/// A tandem mass spectrum (one MS/MS scan).
+pub struct Spectrum {
+  title : String
+  precursor_mz : Double
+  charge : Int32
+  peaks : Array[Peak]
+}
+
+///|
+pub fn Spectrum::new(
+  title : String,
+  precursor_mz : Double,
+  charge : Int32,
+  peaks : Array[Peak],
+) -> Spectrum {
+  { title, precursor_mz, charge, peaks: peaks.copy(), }
+}
+
+///|
+pub fn Spectrum::title(self : Spectrum) -> String {
+  self.title
+}
+
+///|
+pub fn Spectrum::precursor_mz(self : Spectrum) -> Double {
+  self.precursor_mz
+}
+
+///|
+pub fn Spectrum::charge(self : Spectrum) -> Int32 {
+  self.charge
+}
+
+///|
+pub fn Spectrum::peaks(self : Spectrum) -> Array[Peak] {
+  self.peaks.copy()
+}
+
+///|
+/// One result of a library search.
+pub struct SearchHit {
+  index : Int32
+  title : String
+  precursor_mz : Double
+  score : Double
+}
+
+///|
+pub fn SearchHit::index(self : SearchHit) -> Int32 {
+  self.index
+}
+
+///|
+pub fn SearchHit::title(self : SearchHit) -> String {
+  self.title
+}
+
+///|
+pub fn SearchHit::precursor_mz(self : SearchHit) -> Double {
+  self.precursor_mz
+}
+
+///|
+pub fn SearchHit::score(self : SearchHit) -> Double {
+  self.score
+}
+
+// ---------------------------------------------------------------------------
+// Small string helpers (kept local so the library stays dependency-light)
+// ---------------------------------------------------------------------------
+
+///|
+fn is_space(c : Char) -> Bool {
+  c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+///|
+fn trim(s : String) -> String {
+  let a = s.to_array()
+  let mut lo = 0
+  let mut hi = a.length()
+  while lo < hi && is_space(a[lo]) {
+    lo = lo + 1
+  }
+  while hi > lo && is_space(a[hi - 1]) {
+    hi = hi - 1
+  }
+  let out : Array[Char] = []
+  for i in lo..<hi {
+    out.push(a[i])
+  }
+  String::from_array(out)
+}
+
+///|
+fn split_lines(s : String) -> Array[String] {
+  let a = s.to_array()
+  let lines : Array[String] = []
+  let mut cur : Array[Char] = []
+  for i in 0..<a.length() {
+    if a[i] == '\n' {
+      lines.push(String::from_array(cur))
+      cur = []
+    } else {
+      cur.push(a[i])
+    }
+  }
+  if cur.length() > 0 {
+    lines.push(String::from_array(cur))
+  }
+  lines
+}
+
+///|
+fn split_ws(s : String) -> Array[String] {
+  let a = s.to_array()
+  let out : Array[String] = []
+  let mut cur : Array[Char] = []
+  for i in 0..<a.length() {
+    if is_space(a[i]) {
+      if cur.length() > 0 {
+        out.push(String::from_array(cur))
+        cur = []
+      }
+    } else {
+      cur.push(a[i])
+    }
+  }
+  if cur.length() > 0 {
+    out.push(String::from_array(cur))
+  }
+  out
+}
+
+///|
+fn has_prefix(s : String, prefix : String) -> Bool {
+  let a = s.to_array()
+  let p = prefix.to_array()
+  if p.length() > a.length() {
+    return false
+  }
+  for i in 0..<p.length() {
+    if a[i] != p[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn drop_prefix(s : String, prefix : String) -> String {
+  let a = s.to_array()
+  let p = prefix.to_array()
+  let out : Array[Char] = []
+  for i in p.length()..<a.length() {
+    out.push(a[i])
+  }
+  String::from_array(out)
+}
+
+///|
+/// Parse a decimal number such as `123.45`, `-1.2e3` or `2`.
+/// Returns `None` for anything else instead of raising.
+pub fn parse_double(s : String) -> Double? {
+  let a = trim(s).to_array()
+  let n = a.length()
+  if n == 0 {
+    return None
+  }
+  let mut i = 0
+  let mut sign = 1.0
+  if a[i] == '-' {
+    sign = -1.0
+    i = i + 1
+  } else if a[i] == '+' {
+    i = i + 1
+  }
+  let mut value = 0.0
+  let mut digits = 0
+  while i < n && a[i] >= '0' && a[i] <= '9' {
+    value = value * 10.0 + (a[i].to_int() - 48).to_double()
+    digits = digits + 1
+    i = i + 1
+  }
+  if i < n && a[i] == '.' {
+    i = i + 1
+    let mut frac = 0.1
+    while i < n && a[i] >= '0' && a[i] <= '9' {
+      value = value + (a[i].to_int() - 48).to_double() * frac
+      frac = frac * 0.1
+      digits = digits + 1
+      i = i + 1
+    }
+  }
+  if digits == 0 {
+    return None
+  }
+  if i < n && (a[i] == 'e' || a[i] == 'E') {
+    i = i + 1
+    let mut exp_sign = 1
+    if i < n && a[i] == '-' {
+      exp_sign = -1
+      i = i + 1
+    } else if i < n && a[i] == '+' {
+      i = i + 1
+    }
+    let mut exp = 0
+    let mut exp_digits = 0
+    while i < n && a[i] >= '0' && a[i] <= '9' {
+      exp = exp * 10 + (a[i].to_int() - 48)
+      exp_digits = exp_digits + 1
+      i = i + 1
+    }
+    if exp_digits == 0 {
+      return None
+    }
+    let mut scale = 1.0
+    for _ in 0..<exp {
+      scale = scale * 10.0
+    }
+    if exp_sign > 0 {
+      value = value * scale
+    } else {
+      value = value / scale
+    }
+  }
+  if i != n {
+    return None
+  }
+  Some(sign * value)
+}
+
+///|
+fn parse_charge(s : String) -> Int32 {
+  // CHARGE values look like `2+`, `2+ and 3+`, or plain `2`.
+  let a = trim(s).to_array()
+  let mut value = 0
+  let mut i = 0
+  while i < a.length() && a[i] >= '0' && a[i] <= '9' {
+    value = value * 10 + (a[i].to_int() - 48)
+    i = i + 1
+  }
+  value
+}
+
+// ---------------------------------------------------------------------------
+// MGF parsing
+// ---------------------------------------------------------------------------
+
+///|
+/// Parse MGF text into spectra.
+///
+/// Supports the common subset: `BEGIN IONS` / `END IONS` blocks with
+/// `TITLE=`, `PEPMASS=`, `CHARGE=` headers and `mz intensity` peak lines.
+/// Unknown header lines are ignored. Malformed input returns `Err` with a
+/// line number instead of crashing.
+pub fn parse_mgf(text : String) -> Result[Array[Spectrum], String] {
+  let lines = split_lines(text)
+  let spectra : Array[Spectrum] = []
+  let mut in_block = false
+  let mut title = ""
+  let mut precursor = 0.0
+  let mut charge = 0
+  let mut peaks : Array[Peak] = []
+  for idx in 0..<lines.length() {
+    let line = trim(lines[idx])
+    let lineno = idx + 1
+    if line == "" {
+      continue
+    }
+    if line == "BEGIN IONS" {
+      if in_block {
+        return Err(
+          "line \{lineno}: BEGIN IONS inside a block (missing END IONS)",
+        )
+      }
+      in_block = true
+      title = ""
+      precursor = 0.0
+      charge = 0
+      peaks = []
+      continue
+    }
+    if line == "END IONS" {
+      if !in_block {
+        return Err("line \{lineno}: END IONS without BEGIN IONS")
+      }
+      spectra.push({ title, precursor_mz: precursor, charge, peaks, })
+      in_block = false
+      continue
+    }
+    if !in_block {
+      // Global header lines outside blocks are ignored.
+      continue
+    }
+    if has_prefix(line, "TITLE=") {
+      title = trim(drop_prefix(line, "TITLE="))
+    } else if has_prefix(line, "PEPMASS=") {
+      let parts = split_ws(drop_prefix(line, "PEPMASS="))
+      if parts.length() == 0 {
+        return Err("line \{lineno}: empty PEPMASS")
+      }
+      match parse_double(parts[0]) {
+        Some(v) => precursor = v
+        None =>
+          return Err("line \{lineno}: invalid PEPMASS value '\{parts[0]}'")
+      }
+    } else if has_prefix(line, "CHARGE=") {
+      charge = parse_charge(drop_prefix(line, "CHARGE="))
+    } else {
+      let parts = split_ws(line)
+      if parts.length() >= 2 {
+        match (parse_double(parts[0]), parse_double(parts[1])) {
+          (Some(mz), Some(intensity)) => peaks.push({ mz, intensity, })
+          _ =>
+            // A `KEY=value` header we do not know: ignore it.
+            if !has_prefix(line, "BEGIN") && is_header_line(line) {
+              ()
+            } else {
+              return Err("line \{lineno}: malformed peak line '\{line}'")
+            }
+        }
+      } else if is_header_line(line) {
+        ()
+      } else {
+        return Err("line \{lineno}: malformed line '\{line}'")
+      }
+    }
+  }
+  if in_block {
+    return Err("unexpected end of file: missing END IONS")
+  }
+  Ok(spectra)
+}
+
+///|
+fn is_header_line(line : String) -> Bool {
+  let a = line.to_array()
+  for i in 0..<a.length() {
+    if a[i] == '=' {
+      return true
+    }
+    if is_space(a[i]) {
+      return false
+    }
+  }
+  false
+}
+
+// ---------------------------------------------------------------------------
+// Preprocessing
+// ---------------------------------------------------------------------------
+
+///|
+fn abs_d(x : Double) -> Double {
+  if x < 0.0 {
+    -x
+  } else {
+    x
+  }
+}
+
+///|
+/// Preprocess a spectrum:
+/// - drop peaks below `min_relative_intensity` of the base peak,
+/// - keep at most `top_n` strongest peaks (`top_n <= 0` keeps all),
+/// - optionally apply a square-root intensity transform,
+/// - return peaks sorted by m/z.
+pub fn preprocess(
+  spec : Spectrum,
+  min_relative_intensity~ : Double = 0.01,
+  top_n~ : Int32 = 0,
+  sqrt_transform~ : Bool = true,
+) -> Spectrum {
+  let mut base = 0.0
+  for p in spec.peaks {
+    if p.intensity > base {
+      base = p.intensity
+    }
+  }
+  let threshold = base * min_relative_intensity
+  let kept : Array[Peak] = []
+  for p in spec.peaks {
+    if p.intensity >= threshold && p.intensity > 0.0 {
+      let intensity = if sqrt_transform {
+        p.intensity.sqrt()
+      } else {
+        p.intensity
+      }
+      kept.push({ mz: p.mz, intensity, })
+    }
+  }
+  if top_n > 0 && kept.length() > top_n {
+    kept.sort_by(fn(a, b) { b.intensity.compare(a.intensity) })
+    let trimmed : Array[Peak] = []
+    for i in 0..<top_n {
+      trimmed.push(kept[i])
+    }
+    trimmed.sort_by(fn(a, b) { a.mz.compare(b.mz) })
+    return {
+      title: spec.title,
+      precursor_mz: spec.precursor_mz,
+      charge: spec.charge,
+      peaks: trimmed,
+    }
+  }
+  kept.sort_by(fn(a, b) { a.mz.compare(b.mz) })
+  {
+    title: spec.title,
+    precursor_mz: spec.precursor_mz,
+    charge: spec.charge,
+    peaks: kept,
+  }
+}
+
+///|
+/// Scale intensities so the L2 norm is 1. Empty spectra are returned as-is.
+pub fn l2_normalize(spec : Spectrum) -> Spectrum {
+  let mut sum_sq = 0.0
+  for p in spec.peaks {
+    sum_sq = sum_sq + p.intensity * p.intensity
+  }
+  if sum_sq <= 0.0 {
+    return spec
+  }
+  let norm = sum_sq.sqrt()
+  let peaks = spec.peaks.map(fn(p) {
+    { mz: p.mz, intensity: p.intensity / norm, }
+  })
+  {
+    title: spec.title,
+    precursor_mz: spec.precursor_mz,
+    charge: spec.charge,
+    peaks,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Peak matching and similarity
+// ---------------------------------------------------------------------------
+
+///|
+/// Greedily match peaks of `a` to unused peaks of `b`.
+///
+/// A peak `pa` can match `pb` when `|pa.mz - pb.mz| <= tolerance`, or, when
+/// `shift` is non-zero (modified cosine), when
+/// `|pa.mz + shift - pb.mz| <= tolerance`. Peaks of `a` are processed in
+/// decreasing intensity and each takes its closest available partner.
+/// Returns matched index pairs `(index_in_a, index_in_b)`.
+fn match_peaks(
+  a : Spectrum,
+  b : Spectrum,
+  tolerance : Double,
+  shift : Double,
+) -> Array[(Int32, Int32)] {
+  let order : Array[Int32] = []
+  for i in 0..<a.peaks.length() {
+    order.push(i)
+  }
+  order.sort_by(fn(x, y) { a.peaks[y].intensity.compare(a.peaks[x].intensity) })
+  let used : Array[Bool] = []
+  for _ in 0..<b.peaks.length() {
+    used.push(false)
+  }
+  let pairs : Array[(Int32, Int32)] = []
+  for i in order {
+    let pa = a.peaks[i]
+    let mut best = -1
+    let mut best_dist = tolerance + 1.0
+    for j in 0..<b.peaks.length() {
+      if used[j] {
+        continue
+      }
+      let pb = b.peaks[j]
+      let d1 = abs_d(pa.mz - pb.mz)
+      let d2 = if shift != 0.0 {
+        abs_d(pa.mz + shift - pb.mz)
+      } else {
+        tolerance + 1.0
+      }
+      let d = if d1 < d2 { d1 } else { d2 }
+      if d <= tolerance && d < best_dist {
+        best = j
+        best_dist = d
+      }
+    }
+    if best >= 0 {
+      used[best] = true
+      pairs.push((i, best))
+    }
+  }
+  pairs
+}
+
+///|
+fn l2_norm(spec : Spectrum) -> Double {
+  let mut sum_sq = 0.0
+  for p in spec.peaks {
+    sum_sq = sum_sq + p.intensity * p.intensity
+  }
+  sum_sq.sqrt()
+}
+
+///|
+fn cosine_with_shift(
+  a : Spectrum,
+  b : Spectrum,
+  tolerance : Double,
+  shift : Double,
+) -> Double {
+  let na = l2_norm(a)
+  let nb = l2_norm(b)
+  if na <= 0.0 || nb <= 0.0 {
+    return 0.0
+  }
+  let pairs = match_peaks(a, b, tolerance, shift)
+  let mut dot = 0.0
+  for pair in pairs {
+    dot = dot + a.peaks[pair.0].intensity * b.peaks[pair.1].intensity
+  }
+  let score = dot / (na * nb)
+  if score > 1.0 {
+    1.0
+  } else if score < 0.0 {
+    0.0
+  } else {
+    score
+  }
+}
+
+///|
+/// Cosine similarity with m/z tolerance peak matching.
+/// Intensities are used as given (apply `preprocess` first for the usual
+/// sqrt transform); the score is in `[0, 1]`.
+pub fn cosine_similarity(
+  a : Spectrum,
+  b : Spectrum,
+  tolerance~ : Double = 0.02,
+) -> Double {
+  cosine_with_shift(a, b, tolerance, 0.0)
+}
+
+///|
+/// Modified cosine similarity: peaks may also match after shifting by the
+/// precursor m/z difference, which accounts for neutral losses / analogs.
+pub fn modified_cosine_similarity(
+  a : Spectrum,
+  b : Spectrum,
+  tolerance~ : Double = 0.02,
+) -> Double {
+  let shift = b.precursor_mz - a.precursor_mz
+  cosine_with_shift(a, b, tolerance, shift)
+}
+
+///|
+/// Spectral entropy of a spectrum: `-sum(p * ln(p))` with
+/// `p = intensity / total intensity`.
+pub fn spectral_entropy(spec : Spectrum) -> Double {
+  let mut total = 0.0
+  for p in spec.peaks {
+    if p.intensity > 0.0 {
+      total = total + p.intensity
+    }
+  }
+  if total <= 0.0 {
+    return 0.0
+  }
+  let mut entropy = 0.0
+  for p in spec.peaks {
+    if p.intensity > 0.0 {
+      let prob = p.intensity / total
+      entropy = entropy - prob * @math.ln(prob)
+    }
+  }
+  entropy
+}
+
+///|
+/// Spectral entropy similarity (Li et al.): merge the two spectra
+/// (matched peaks averaged, unmatched peaks halved, after normalizing
+/// each spectrum to unit total intensity), then
+/// `1 - (2 * H_merged - H_a - H_b) / ln(4)`. Score is in `[0, 1]`;
+/// identical spectra score 1, disjoint spectra score near 0.
+pub fn spectral_entropy_similarity(
+  a : Spectrum,
+  b : Spectrum,
+  tolerance~ : Double = 0.02,
+) -> Double {
+  let mut total_a = 0.0
+  let mut total_b = 0.0
+  for p in a.peaks {
+    if p.intensity > 0.0 {
+      total_a = total_a + p.intensity
+    }
+  }
+  for p in b.peaks {
+    if p.intensity > 0.0 {
+      total_b = total_b + p.intensity
+    }
+  }
+  if total_a <= 0.0 || total_b <= 0.0 {
+    return 0.0
+  }
+  let pairs = match_peaks(a, b, tolerance, 0.0)
+  let matched_a : Array[Bool] = []
+  let matched_b : Array[Bool] = []
+  for _ in 0..<a.peaks.length() {
+    matched_a.push(false)
+  }
+  for _ in 0..<b.peaks.length() {
+    matched_b.push(false)
+  }
+  let merged : Array[Peak] = []
+  for pair in pairs {
+    matched_a[pair.0] = true
+    matched_b[pair.1] = true
+    let pa = a.peaks[pair.0].intensity / total_a
+    let pb = b.peaks[pair.1].intensity / total_b
+    merged.push({ mz: a.peaks[pair.0].mz, intensity: (pa + pb) * 0.5, })
+  }
+  for i in 0..<a.peaks.length() {
+    if !matched_a[i] && a.peaks[i].intensity > 0.0 {
+      merged.push({
+        mz: a.peaks[i].mz,
+        intensity: a.peaks[i].intensity / total_a * 0.5,
+      })
+    }
+  }
+  for j in 0..<b.peaks.length() {
+    if !matched_b[j] && b.peaks[j].intensity > 0.0 {
+      merged.push({
+        mz: b.peaks[j].mz,
+        intensity: b.peaks[j].intensity / total_b * 0.5,
+      })
+    }
+  }
+  let merged_spec : Spectrum = {
+    title: "merged",
+    precursor_mz: 0.0,
+    charge: 0,
+    peaks: merged,
+  }
+  let ha = spectral_entropy(a)
+  let hb = spectral_entropy(b)
+  let hm = spectral_entropy(merged_spec)
+  let score = 1.0 - (2.0 * hm - ha - hb) / @math.ln(4.0)
+  if score > 1.0 {
+    1.0
+  } else if score < 0.0 {
+    0.0
+  } else {
+    score
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Library search
+// ---------------------------------------------------------------------------
+
+///|
+/// Search `library` for spectra similar to `query`.
+///
+/// Candidates are first filtered by precursor m/z window
+/// (`precursor_tolerance`; pass a negative value to disable filtering),
+/// then ranked by cosine similarity with `fragment_tolerance` peak
+/// matching. Returns at most `top_k` hits, best first.
+pub fn search_library(
+  query : Spectrum,
+  library : Array[Spectrum],
+  top_k~ : Int32 = 10,
+  precursor_tolerance~ : Double = 0.5,
+  fragment_tolerance~ : Double = 0.02,
+) -> Array[SearchHit] {
+  let hits : Array[SearchHit] = []
+  for i in 0..<library.length() {
+    let cand = library[i]
+    if precursor_tolerance >= 0.0 &&
+      abs_d(cand.precursor_mz - query.precursor_mz) > precursor_tolerance {
+      continue
+    }
+    let score = cosine_similarity(query, cand, tolerance=fragment_tolerance)
+    hits.push({
+      index: i,
+      title: cand.title,
+      precursor_mz: cand.precursor_mz,
+      score,
+    })
+  }
+  hits.sort_by(fn(x, y) { y.score.compare(x.score) })
+  if top_k >= 0 && hits.length() > top_k {
+    let out : Array[SearchHit] = []
+    for i in 0..<top_k {
+      out.push(hits[i])
+    }
+    return out
+  }
+  hits
+}
