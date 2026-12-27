@@ -727,3 +727,175 @@ pub fn search_library(
   }
   hits
 }
+
+// ---------------------------------------------------------------------------
+// MSP parsing (NIST / MassBank style)
+// ---------------------------------------------------------------------------
+
+///|
+fn lower_ascii(s : String) -> String {
+  let out : Array[Char] = []
+  for c in s.to_array() {
+    if c >= 'A' && c <= 'Z' {
+      out.push((c.to_int() + 32).unsafe_to_char())
+    } else {
+      out.push(c)
+    }
+  }
+  String::from_array(out)
+}
+
+///|
+fn slice_str(s : String, lo : Int32, hi : Int32) -> String {
+  let a = s.to_array()
+  let out : Array[Char] = []
+  for i in lo..<hi {
+    out.push(a[i])
+  }
+  String::from_array(out)
+}
+
+///|
+fn index_of_char(s : String, target : Char) -> Int32 {
+  let a = s.to_array()
+  for i in 0..<a.length() {
+    if a[i] == target {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+/// Parse MSP text (the NIST / MassBank text format) into spectra.
+///
+/// Each record is a block of `Key: value` header lines followed by peak
+/// lines, separated from the next record by a blank line. Recognised
+/// headers (case-insensitive): `Name` (title), `PrecursorMZ`,
+/// `Charge` / `Precursor_charge`, and `Num Peaks`. Unknown headers are
+/// ignored. Peak lines are `mz intensity` pairs; several pairs may share
+/// one line separated by `;`, and a trailing annotation after the pair
+/// is ignored. When `Num Peaks` is present it is checked against the
+/// number of peaks actually read. Malformed input returns `Err` with a
+/// line number instead of crashing.
+pub fn parse_msp(text : String) -> Result[Array[Spectrum], String] {
+  let lines = split_lines(text)
+  let spectra : Array[Spectrum] = []
+  let mut started = false
+  let mut title = ""
+  let mut precursor = 0.0
+  let mut charge = 0
+  let mut declared_peaks = -1
+  let mut peaks : Array[Peak] = []
+  for idx in 0..<lines.length() {
+    let line = trim(lines[idx])
+    let lineno = idx + 1
+    if line == "" {
+      if started {
+        if declared_peaks >= 0 && declared_peaks != peaks.length() {
+          return Err(
+            "line \{lineno}: Num Peaks declares \{declared_peaks} but \{peaks.length()} peaks were read",
+          )
+        }
+        spectra.push({ title, precursor_mz: precursor, charge, peaks, })
+        started = false
+        title = ""
+        precursor = 0.0
+        charge = 0
+        declared_peaks = -1
+        peaks = []
+      }
+      continue
+    }
+    if has_prefix(line, "//") {
+      continue
+    }
+    let colon = index_of_char(line, ':')
+    let first = split_ws(line)
+    let looks_like_peak = first.length() >= 2 &&
+      parse_double(first[0]) is Some(_) &&
+      parse_double(first[1]) is Some(_)
+    if colon > 0 && !looks_like_peak {
+      // Header line `Key: value`.
+      let key = lower_ascii(trim(slice_str(line, 0, colon)))
+      let value = trim(slice_str(line, colon + 1, line.to_array().length()))
+      if key == "name" && started && peaks.length() > 0 {
+        // A new record starting without a separating blank line.
+        if declared_peaks >= 0 && declared_peaks != peaks.length() {
+          return Err(
+            "line \{lineno}: Num Peaks declares \{declared_peaks} but \{peaks.length()} peaks were read",
+          )
+        }
+        spectra.push({ title, precursor_mz: precursor, charge, peaks, })
+        title = ""
+        precursor = 0.0
+        charge = 0
+        declared_peaks = -1
+        peaks = []
+      }
+      started = true
+      if key == "name" {
+        title = value
+      } else if key == "precursormz" || key == "precursor_mz" {
+        match parse_double(value) {
+          Some(v) => precursor = v
+          None =>
+            return Err("line \{lineno}: invalid PrecursorMZ value '\{value}'")
+        }
+      } else if key == "charge" || key == "precursor_charge" {
+        charge = parse_charge(value)
+      } else if key == "num peaks" || key == "numpeaks" {
+        match parse_double(value) {
+          Some(v) => declared_peaks = v.to_int()
+          None =>
+            return Err("line \{lineno}: invalid Num Peaks value '\{value}'")
+        }
+      }
+      // Unknown headers (Formula, InChI, Comment, ...) are ignored.
+      continue
+    }
+    // Peak line: one or more `mz intensity` pairs separated by `;`.
+    if !started {
+      return Err("line \{lineno}: peak line before any header")
+    }
+    let segments = split_char(line, ';')
+    for seg in segments {
+      let parts = split_ws(trim(seg))
+      if parts.length() == 0 {
+        continue
+      }
+      if parts.length() < 2 {
+        return Err("line \{lineno}: malformed peak line '\{line}'")
+      }
+      match (parse_double(parts[0]), parse_double(parts[1])) {
+        (Some(mz), Some(intensity)) => peaks.push({ mz, intensity, })
+        _ => return Err("line \{lineno}: malformed peak line '\{line}'")
+      }
+    }
+  }
+  if started {
+    if declared_peaks >= 0 && declared_peaks != peaks.length() {
+      return Err(
+        "end of file: Num Peaks declares \{declared_peaks} but \{peaks.length()} peaks were read",
+      )
+    }
+    spectra.push({ title, precursor_mz: precursor, charge, peaks, })
+  }
+  Ok(spectra)
+}
+
+///|
+fn split_char(s : String, sep : Char) -> Array[String] {
+  let out : Array[String] = []
+  let mut cur : Array[Char] = []
+  for c in s.to_array() {
+    if c == sep {
+      out.push(String::from_array(cur))
+      cur = []
+    } else {
+      cur.push(c)
+    }
+  }
+  out.push(String::from_array(cur))
+  out
+}

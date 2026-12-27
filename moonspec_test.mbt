@@ -129,3 +129,51 @@ test "search_library filters by precursor and ranks by score" {
   assert_eq(hits[1].title(), "close match")
   assert_true(close(hits[1].score(), 0.96))
 }
+
+///|
+test "parse_msp reads NIST-style records" {
+  let text =
+    #|Name: compound A
+    #|PrecursorMZ: 500.25
+    #|Precursor_type: [M+2H]2+
+    #|Charge: 2
+    #|Num Peaks: 3
+    #|100.05 900
+    #|200.15 1600; 300.25 625
+    #|
+    #|Name: compound B
+    #|PrecursorMZ: 300.0
+    #|Num Peaks: 1
+    #|150.0 800 "b1 ion"
+    #|
+  match @moonspec.parse_msp(text) {
+    Ok(spectra) => {
+      assert_eq(spectra.length(), 2)
+      assert_eq(spectra[0].title(), "compound A")
+      assert_true(close(spectra[0].precursor_mz(), 500.25))
+      assert_eq(spectra[0].charge(), 2)
+      assert_eq(spectra[0].peaks().length(), 3)
+      assert_true(close(spectra[0].peaks()[2].mz(), 300.25))
+      assert_eq(spectra[1].title(), "compound B")
+      assert_eq(spectra[1].peaks().length(), 1)
+    }
+    Err(e) => assert_true(false, msg=e)
+  }
+}
+
+///|
+test "parse_msp reports errors instead of crashing" {
+  // Declared peak count does not match the peaks present.
+  match @moonspec.parse_msp("Name: x\nNum Peaks: 2\n100.0 10\n") {
+    Ok(_) => assert_true(false, msg="Num Peaks mismatch should fail")
+    Err(_) => ()
+  }
+  match @moonspec.parse_msp("Name: x\nPrecursorMZ: abc\n100.0 10\n") {
+    Ok(_) => assert_true(false, msg="invalid PrecursorMZ should fail")
+    Err(_) => ()
+  }
+  match @moonspec.parse_msp("100.0 10\n") {
+    Ok(_) => assert_true(false, msg="peak before header should fail")
+    Err(_) => ()
+  }
+}
