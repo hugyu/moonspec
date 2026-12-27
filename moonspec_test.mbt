@@ -481,3 +481,81 @@ test "adduct annotation recovers neutral mass in either polarity" {
   assert_eq(@moonspec.neutral_mass(0.5, 1, "[M+H]+"), None)
   assert_eq(@moonspec.neutral_mass(99.0, 1, "[M+H]+", isotope_index=-1), None)
 }
+
+///|
+test "modified cosine requires two usable precursors for shifts" {
+  let b = spec("b", 200.0, [(300.0, 1.0)])
+  for precursor in [0.0, -1.0, 0.0 / 0.0, 1.0 / 0.0] {
+    let a = spec("a", precursor, [
+      (if precursor == -1.0 { 99.0 } else { 100.0 }, 1.0),
+    ])
+    assert_eq(@moonspec.modified_cosine_similarity(a, b), 0.0)
+    assert_eq(@moonspec.modified_cosine_similarity(b, a), 0.0)
+    assert_eq(@moonspec.modified_cosine_similarity(a, a), 1.0)
+  }
+}
+
+///|
+test "negative charges survive MGF round trip and MSP parsing" {
+  let spectra = @moonspec.parse_mgf("BEGIN IONS\nCHARGE=-2\n100 1\nEND IONS").unwrap()
+  assert_eq(spectra[0].charge(), -2)
+  assert_eq(
+    @moonspec.parse_mgf(@moonspec.write_mgf(spectra)).unwrap()[0].charge(),
+    -2,
+  )
+  assert_eq(
+    @moonspec.parse_msp("Name: A\nCharge: 3-\n100 1").unwrap()[0].charge(),
+    -3,
+  )
+}
+
+///|
+test "reject malformed and overflowing integer headers" {
+  for value in ["1.5", "1x", "1e0", "4294967297"] {
+    assert_true(
+      @moonspec.parse_msp("Name: A\nNum Peaks: \{value}\n100 1") is Err(_),
+    )
+    assert_true(
+      @moonspec.parse_mgf("BEGIN IONS\nCHARGE=\{value}\nEND IONS") is Err(_),
+    )
+  }
+}
+
+///|
+test "GNPS NAME is scoped to each block and TITLE wins in either order" {
+  let spectra = @moonspec.parse_mgf(
+    "BEGIN IONS\nNAME=A\nEND IONS\nBEGIN IONS\nNAME=B\nTITLE=C\nEND IONS\nBEGIN IONS\nTITLE=D\nNAME=E\nEND IONS",
+  ).unwrap()
+  assert_eq(spectra.map(s => s.title()), ["A", "C", "D"])
+}
+
+///|
+test "invalid peaks cannot steal matches or contaminate normalization" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let a = spec("a", 100.0, [
+    (nan, 1000.0),
+    (inf, 1000.0),
+    (50.0, nan),
+    (50.0, -1.0),
+    (50.0, inf),
+    (50.01, 1.0),
+  ])
+  let b = spec("b", 100.0, [(50.0, 1.0)])
+  assert_eq(@moonspec.preprocess(a).peaks().length(), 1)
+  assert_eq(@moonspec.l2_normalize(a).peaks().length(), 1)
+  assert_eq(@moonspec.cosine_similarity(b, a), 1.0)
+  assert_eq(@moonspec.spectral_entropy_similarity(b, a), 1.0)
+}
+
+///|
+test "huge intensities preserve cosine, entropy and unit norm" {
+  let a = spec("a", 100.0, [(10.0, 1.0e308), (20.0, 1.0e308), (30.0, 1.0e-300)])
+  let b = spec("b", 100.0, [(10.0, 1.0), (20.0, 1.0)])
+  assert_true(
+    close(@moonspec.l2_normalize(a).peaks()[0].intensity(), 0.70710678),
+  )
+  assert_true(close(@moonspec.cosine_similarity(a, b), 1.0))
+  assert_true(close(@moonspec.spectral_entropy(a), 0.69314718))
+  assert_true(close(@moonspec.spectral_entropy_similarity(a, b), 1.0))
+}

@@ -211,16 +211,27 @@ pub fn parse_double(s : String) -> Double? {
 }
 
 ///|
-fn parse_charge(s : String) -> Int32 {
-  // CHARGE values look like `2+`, `2+ and 3+`, or plain `2`.
-  let a = trim(s).to_array()
-  let mut value = 0
-  let mut i = 0
-  while i < a.length() && a[i] >= '0' && a[i] <= '9' {
-    value = value * 10 + (a[i].to_int() - 48)
-    i = i + 1
+fn parse_charge(s : String) -> Int32? {
+  // MGF may list multiple possible charges. Keep the first.
+  let parts = split_ws(s)
+  if parts.is_empty() {
+    return None
   }
-  value
+  let token = parts[0]
+  let digits = token.to_array()
+  let last = digits[digits.length() - 1]
+  let signed = if last == '-' || last == '+' {
+    ignore(digits.pop())
+    if digits.is_empty() || digits[0] == '-' || digits[0] == '+' {
+      return None
+    }
+    last.to_string() + String::from_array(digits)
+  } else {
+    token
+  }
+  Some(@string.parse_int(signed, radix=10)) catch {
+    _ => None
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -275,6 +286,10 @@ pub fn parse_mgf(text : String) -> Result[Array[Spectrum], String] {
     }
     if has_prefix(line, "TITLE=") {
       title = trim(drop_prefix(line, "TITLE="))
+    } else if has_prefix(line, "NAME=") {
+      if title == "" {
+        title = trim(drop_prefix(line, "NAME="))
+      }
     } else if has_prefix(line, "PEPMASS=") {
       let parts = split_ws(drop_prefix(line, "PEPMASS="))
       if parts.length() == 0 {
@@ -286,7 +301,10 @@ pub fn parse_mgf(text : String) -> Result[Array[Spectrum], String] {
           return Err("line \{lineno}: invalid PEPMASS value '\{parts[0]}'")
       }
     } else if has_prefix(line, "CHARGE=") {
-      charge = parse_charge(drop_prefix(line, "CHARGE="))
+      charge = match parse_charge(drop_prefix(line, "CHARGE=")) {
+        Some(c) => c
+        None => return Err("line \{lineno}: invalid charge")
+      }
     } else {
       let parts = split_ws(line)
       if parts.length() >= 2 {
@@ -352,16 +370,11 @@ pub fn preprocess(
   top_n~ : Int32 = 0,
   sqrt_transform~ : Bool = true,
 ) -> Spectrum {
-  let mut base = 0.0
-  for p in spec.peaks {
-    if p.intensity > base {
-      base = p.intensity
-    }
-  }
+  let base = peak_scale(spec)
   let threshold = base * min_relative_intensity
   let kept : Array[Peak] = []
   for p in spec.peaks {
-    if p.intensity >= threshold && p.intensity > 0.0 {
+    if valid_peak(p) && p.intensity >= threshold && p.intensity > 0.0 {
       let intensity = if sqrt_transform {
         p.intensity.sqrt()
       } else {
@@ -394,24 +407,52 @@ pub fn preprocess(
 }
 
 ///|
-/// Scale intensities so the L2 norm is 1. Empty spectra are returned as-is.
-pub fn l2_normalize(spec : Spectrum) -> Spectrum {
-  let mut sum_sq = 0.0
+fn valid_peak(p : Peak) -> Bool {
+  p.mz.is_finite() && p.intensity.is_finite() && p.intensity >= 0.0
+}
+
+///|
+fn peak_scale(spec : Spectrum) -> Double {
+  let mut base = 0.0
   for p in spec.peaks {
-    sum_sq = sum_sq + p.intensity * p.intensity
+    if valid_peak(p) && p.intensity > base {
+      base = p.intensity
+    }
   }
-  if sum_sq <= 0.0 {
-    return spec
+  base
+}
+
+///|
+/// Divide by the largest intensity before summing or squaring.
+fn scaled_peaks(spec : Spectrum) -> Spectrum {
+  let scale = peak_scale(spec)
+  let peaks : Array[Peak] = []
+  for p in spec.peaks {
+    if valid_peak(p) {
+      peaks.push({
+        mz: p.mz,
+        intensity: if scale > 0.0 {
+          p.intensity / scale
+        } else {
+          0.0
+        },
+      })
+    }
   }
-  let norm = sum_sq.sqrt()
-  let peaks = spec.peaks.map(fn(p) {
-    { mz: p.mz, intensity: p.intensity / norm, }
-  })
+  { ..spec, peaks, }
+}
+
+///|
+/// Drop invalid peaks and scale nonzero spectra to unit L2 norm.
+pub fn l2_normalize(spec : Spectrum) -> Spectrum {
+  let scaled = scaled_peaks(spec)
+  let norm = l2_norm(scaled)
+  if norm == 0.0 {
+    return scaled
+  }
   {
-    title: spec.title,
-    precursor_mz: spec.precursor_mz,
-    charge: spec.charge,
-    peaks,
+    ..scaled,
+    peaks: scaled.peaks.map(p => { mz: p.mz, intensity: p.intensity / norm, }),
   }
 }
 
@@ -488,6 +529,8 @@ fn cosine_with_shift(
   tolerance : Double,
   shift : Double,
 ) -> Double {
+  let a = scaled_peaks(a)
+  let b = scaled_peaks(b)
   let na = l2_norm(a)
   let nb = l2_norm(b)
   if na <= 0.0 || nb <= 0.0 {
@@ -528,7 +571,14 @@ pub fn modified_cosine_similarity(
   b : Spectrum,
   tolerance~ : Double = 0.02,
 ) -> Double {
-  let shift = b.precursor_mz - a.precursor_mz
+  let shift = if a.precursor_mz.is_finite() &&
+    a.precursor_mz > 0.0 &&
+    b.precursor_mz.is_finite() &&
+    b.precursor_mz > 0.0 {
+    b.precursor_mz - a.precursor_mz
+  } else {
+    0.0
+  }
   cosine_with_shift(a, b, tolerance, shift)
 }
 
@@ -536,6 +586,7 @@ pub fn modified_cosine_similarity(
 /// Spectral entropy of a spectrum: `-sum(p * ln(p))` with
 /// `p = intensity / total intensity`.
 pub fn spectral_entropy(spec : Spectrum) -> Double {
+  let spec = scaled_peaks(spec)
   let mut total = 0.0
   for p in spec.peaks {
     if p.intensity > 0.0 {
@@ -549,7 +600,9 @@ pub fn spectral_entropy(spec : Spectrum) -> Double {
   for p in spec.peaks {
     if p.intensity > 0.0 {
       let prob = p.intensity / total
-      entropy = entropy - prob * @math.ln(prob)
+      if prob > 0.0 {
+        entropy = entropy - prob * @math.ln(prob)
+      }
     }
   }
   entropy
@@ -566,6 +619,8 @@ pub fn spectral_entropy_similarity(
   b : Spectrum,
   tolerance~ : Double = 0.02,
 ) -> Double {
+  let a = scaled_peaks(a)
+  let b = scaled_peaks(b)
   let mut total_a = 0.0
   let mut total_b = 0.0
   for p in a.peaks {
@@ -792,12 +847,16 @@ pub fn parse_msp(text : String) -> Result[Array[Spectrum], String] {
             return Err("line \{lineno}: invalid PrecursorMZ value '\{value}'")
         }
       } else if key == "charge" || key == "precursor_charge" {
-        charge = parse_charge(value)
+        charge = match parse_charge(value) {
+          Some(c) => c
+          None => return Err("line \{lineno}: invalid charge")
+        }
       } else if key == "num peaks" || key == "numpeaks" {
-        match parse_double(value) {
-          Some(v) => declared_peaks = v.to_int()
-          None =>
-            return Err("line \{lineno}: invalid Num Peaks value '\{value}'")
+        declared_peaks = @string.parse_int(value, radix=10) catch {
+          _ => return Err("line \{lineno}: invalid Num Peaks value '\{value}'")
+        }
+        if declared_peaks < 0 {
+          return Err("line \{lineno}: invalid Num Peaks value '\{value}'")
         }
       }
       // Unknown headers (Formula, InChI, Comment, ...) are ignored.
@@ -995,6 +1054,9 @@ pub fn build_index(
   for i in 0..<library.length() {
     let seen_bins : Array[Int32] = []
     for p in library[i].peaks {
+      if !valid_peak(p) {
+        continue
+      }
       let bin = mz_bin(p.mz, width)
       let mut seen = false
       for b in seen_bins {
@@ -1052,6 +1114,9 @@ pub fn SpectralIndex::search(
     candidate.push(false)
   }
   for p in query.peaks {
+    if !valid_peak(p) {
+      continue
+    }
     let lo_bin = mz_bin(p.mz - fragment_tolerance, self.bin_width)
     let hi_bin = mz_bin(p.mz + fragment_tolerance, self.bin_width)
     let mut i = lower_bound(self.entries, lo_bin)
@@ -1089,4 +1154,58 @@ pub fn SpectralIndex::search(
     return out
   }
   hits
+}
+
+///|
+fn binary_peak_positions(spectrum : Spectrum) -> Array[Double] {
+  let positions = spectrum.peaks.filter_map(peak => {
+    if valid_peak(peak) && peak.intensity > 0.0 {
+      Some(peak.mz)
+    } else {
+      None
+    }
+  })
+  positions.sort()
+  let unique : Array[Double] = []
+  for mz in positions {
+    if unique.last() != Some(mz) {
+      unique.push(mz)
+    }
+  }
+  unique
+}
+
+///|
+/// Tanimoto (Jaccard) similarity of positive-intensity peak positions.
+/// Exact duplicate positions count once per spectrum. Match as many distinct
+/// positions as possible one-to-one within the absolute m/z tolerance.
+pub fn tanimoto_similarity(
+  a : Spectrum,
+  b : Spectrum,
+  tolerance~ : Double = 0.02,
+) -> Double {
+  guard tolerance >= 0.0 else { return 0.0 }
+  let left = binary_peak_positions(a)
+  let right = binary_peak_positions(b)
+  let mut i = 0
+  let mut j = 0
+  let mut overlap = 0
+  while i < left.length() && j < right.length() {
+    let delta = left[i] - right[j]
+    if delta < -tolerance {
+      i += 1
+    } else if delta > tolerance {
+      j += 1
+    } else {
+      overlap += 1
+      i += 1
+      j += 1
+    }
+  }
+  let union = left.length() + right.length() - overlap
+  if union == 0 {
+    0.0
+  } else {
+    overlap.to_double() / union.to_double()
+  }
 }
