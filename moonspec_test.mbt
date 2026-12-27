@@ -309,3 +309,42 @@ test "remove_precursor_peak and filter_mz_range denoise" {
   assert_eq(ranged.peaks().length(), 3)
   assert_eq(@moonspec.filter_mz_range(s, 1000.0, 2000.0).peaks().length(), 0)
 }
+
+///|
+test "inverted index search matches brute-force scores" {
+  let query = spec("q", 500.0, [(100.0, 3.0), (200.0, 4.0)])
+  let library = [
+    spec("exact match", 500.0, [(100.0, 3.0), (200.0, 4.0)]),
+    spec("close match", 500.1, [(100.0, 4.0), (200.0, 3.0)]),
+    spec("unrelated", 500.0, [(150.0, 1.0), (250.0, 1.0)]),
+    spec("far precursor", 900.0, [(100.0, 3.0), (200.0, 4.0)]),
+  ]
+  let index = @moonspec.build_index(library)
+  assert_eq(index.size(), 4)
+  let hits = index.search(query)
+  // Unrelated shares no fragment bin and far precursor is filtered,
+  // so only the two real matches come back, with brute-force scores.
+  assert_eq(hits.length(), 2)
+  assert_eq(hits[0].title(), "exact match")
+  assert_true(close(hits[0].score(), 1.0))
+  assert_eq(hits[1].title(), "close match")
+  assert_true(close(hits[1].score(), 0.96))
+  let brute = @moonspec.search_library(query, library, top_k=2)
+  assert_true(close(hits[0].score(), brute[0].score()))
+  assert_true(close(hits[1].score(), brute[1].score()))
+}
+
+///|
+test "inverted index handles bin boundaries and empty library" {
+  // Query peak 101.00 and library peak 100.99 fall in different 1 Da
+  // bins but within the 0.02 tolerance; neighbour bins must be checked.
+  let query = spec("q", 500.0, [(101.0, 1.0)])
+  let library = [spec("edge", 500.0, [(100.99, 1.0)])]
+  let hits = @moonspec.build_index(library).search(query)
+  assert_eq(hits.length(), 1)
+  assert_true(close(hits[0].score(), 1.0))
+  // Empty library and empty query both return no hits.
+  assert_eq(@moonspec.build_index([]).search(query).length(), 0)
+  let empty_q = spec("empty", 500.0, [])
+  assert_eq(@moonspec.build_index(library).search(empty_q).length(), 0)
+}

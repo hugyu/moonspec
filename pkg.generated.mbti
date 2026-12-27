@@ -2,6 +2,8 @@
 package "hugyu/moonspec"
 
 // Values
+pub fn build_index(Array[Spectrum], bin_width? : Double) -> SpectralIndex
+
 pub fn cosine_similarity(Spectrum, Spectrum, tolerance? : Double) -> Double
 
 pub fn filter_mz_range(Spectrum, Double, Double) -> Spectrum
@@ -49,6 +51,14 @@ pub fn SearchHit::index(Self) -> Int32
 pub fn SearchHit::precursor_mz(Self) -> Double
 pub fn SearchHit::score(Self) -> Double
 pub fn SearchHit::title(Self) -> String
+
+pub struct SpectralIndex {
+  library : Array[Spectrum]
+  bin_width : Double
+  entries : Array[(Int32, Int32)]
+}
+pub fn SpectralIndex::search(Self, Spectrum, top_k? : Int32, precursor_tolerance? : Double, fragment_tolerance? : Double) -> Array[SearchHit]
+pub fn SpectralIndex::size(Self) -> Int32
 
 pub struct Spectrum {
   title : String

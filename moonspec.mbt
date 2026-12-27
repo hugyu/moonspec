@@ -1006,3 +1006,138 @@ pub fn filter_mz_range(
     peaks: kept,
   }
 }
+
+// ---------------------------------------------------------------------------
+// Inverted-index library search
+// ---------------------------------------------------------------------------
+
+///|
+/// An inverted index over a spectral library for faster search.
+///
+/// Library peaks are bucketed by fragment m/z (`bin_width` Da per bin);
+/// a query only scores library spectra that share at least one fragment
+/// bin with it (expanded to cover the fragment tolerance), instead of
+/// scoring the whole library. Scoring itself is the exact cosine
+/// similarity, so scores match `search_library`; the difference is
+/// that spectra sharing no fragment peak with the query (score 0) are
+/// omitted rather than returned.
+pub struct SpectralIndex {
+  library : Array[Spectrum]
+  bin_width : Double
+  // (bin, library index) pairs sorted by bin, one per spectrum per bin.
+  entries : Array[(Int32, Int32)]
+}
+
+///|
+fn mz_bin(mz : Double, bin_width : Double) -> Int32 {
+  (mz / bin_width).to_int()
+}
+
+///|
+/// Build an inverted index over `library`. `bin_width` is the fragment
+/// m/z bucket size in Da (values <= 0 fall back to 1.0). Smaller bins
+/// prune more candidates but store more entries.
+pub fn build_index(
+  library : Array[Spectrum],
+  bin_width~ : Double = 1.0,
+) -> SpectralIndex {
+  let width = if bin_width > 0.0 { bin_width } else { 1.0 }
+  let entries : Array[(Int32, Int32)] = []
+  for i in 0..<library.length() {
+    let seen_bins : Array[Int32] = []
+    for p in library[i].peaks {
+      let bin = mz_bin(p.mz, width)
+      let mut seen = false
+      for b in seen_bins {
+        if b == bin {
+          seen = true
+        }
+      }
+      if !seen {
+        seen_bins.push(bin)
+        entries.push((bin, i))
+      }
+    }
+  }
+  entries.sort_by(fn(x, y) { x.0.compare(y.0) })
+  { library: library.copy(), bin_width: width, entries, }
+}
+
+///|
+/// Number of spectra in the indexed library.
+pub fn SpectralIndex::size(self : SpectralIndex) -> Int32 {
+  self.library.length()
+}
+
+///|
+fn lower_bound(entries : Array[(Int32, Int32)], bin : Int32) -> Int32 {
+  let mut lo = 0
+  let mut hi = entries.length()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if entries[mid].0 < bin {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  lo
+}
+
+///|
+/// Search the indexed library for spectra similar to `query`.
+///
+/// Candidate spectra are those sharing a fragment m/z bin with the
+/// query (bins overlapping `mz +- fragment_tolerance`), then filtered
+/// by precursor window and ranked by exact cosine similarity, exactly
+/// like `search_library`. Zero-score spectra are omitted.
+pub fn SpectralIndex::search(
+  self : SpectralIndex,
+  query : Spectrum,
+  top_k~ : Int32 = 10,
+  precursor_tolerance~ : Double = 0.5,
+  fragment_tolerance~ : Double = 0.02,
+) -> Array[SearchHit] {
+  let candidate : Array[Bool] = []
+  for _ in 0..<self.library.length() {
+    candidate.push(false)
+  }
+  for p in query.peaks {
+    let lo_bin = mz_bin(p.mz - fragment_tolerance, self.bin_width)
+    let hi_bin = mz_bin(p.mz + fragment_tolerance, self.bin_width)
+    let mut i = lower_bound(self.entries, lo_bin)
+    while i < self.entries.length() && self.entries[i].0 <= hi_bin {
+      candidate[self.entries[i].1] = true
+      i = i + 1
+    }
+  }
+  let hits : Array[SearchHit] = []
+  for i in 0..<self.library.length() {
+    if !candidate[i] {
+      continue
+    }
+    let cand = self.library[i]
+    if precursor_tolerance >= 0.0 &&
+      abs_d(cand.precursor_mz - query.precursor_mz) > precursor_tolerance {
+      continue
+    }
+    let score = cosine_similarity(query, cand, tolerance=fragment_tolerance)
+    if score > 0.0 {
+      hits.push({
+        index: i,
+        title: cand.title,
+        precursor_mz: cand.precursor_mz,
+        score,
+      })
+    }
+  }
+  hits.sort_by(fn(x, y) { y.score.compare(x.score) })
+  if top_k >= 0 && hits.length() > top_k {
+    let out : Array[SearchHit] = []
+    for i in 0..<top_k {
+      out.push(hits[i])
+    }
+    return out
+  }
+  hits
+}
