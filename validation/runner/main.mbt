@@ -2,6 +2,7 @@
 fn report(
   label : String,
   library : Array[@moonspec.Spectrum],
+  compounds : Array[String],
   search : (@moonspec.Spectrum) -> Array[@moonspec.SearchHit],
 ) -> Unit {
   // Warm up both search paths before measuring full passes.
@@ -24,7 +25,7 @@ fn report(
         self_hits += 1
       }
       if hit.index() == i ||
-        (library[i].title() != "" && hit.title() == library[i].title()) {
+        (compounds[i] != "" && compounds[hit.index()] == compounds[i]) {
         compound_hits += 1
       }
     }
@@ -45,49 +46,100 @@ fn report(
 }
 
 ///|
-async fn main {
-  let args = @env.args()
-  if args.length() != 2 {
-    println(
-      "Usage: moon run --target native --release validation/runner -- <file.msp>",
-    )
-    @env.exit(2)
-  }
-  let input = @fs.read_text(args[1]) catch {
-    _ => {
-      println("Cannot read \{args[1]}")
-      @env.exit(1)
-    }
-  }
-  let library : Array[@moonspec.Spectrum] = []
-  let mut total = 0
-  let mut parsed = 0
+fn split_records(input : String, is_mgf : Bool) -> Array[String] {
+  let records = []
   let mut record = StringBuilder()
-  for line in (input + "\n\n").split("\n") {
-    if !line.trim().is_empty() {
+  for line in input.split("\n") {
+    let trimmed = line.trim()
+    if is_mgf {
+      if trimmed == "BEGIN IONS" && !record.is_empty() {
+        records.push(record.to_string())
+        record = StringBuilder()
+      }
+      if record.is_empty() && trimmed != "BEGIN IONS" && trimmed != "END IONS" {
+        continue
+      }
+      record.write_string(line.to_owned())
+      record.write_char('\n')
+      if trimmed != "END IONS" {
+        continue
+      }
+    } else if !trimmed.is_empty() {
       record.write_string(line.to_owned())
       record.write_char('\n')
       continue
     }
-    if record.is_empty() {
-      continue
+    if !record.is_empty() {
+      records.push(record.to_string())
+      record = StringBuilder()
     }
-    total += 1
-    match @moonspec.parse_msp(record.to_string()) {
+  }
+  if !record.is_empty() {
+    records.push(record.to_string())
+  }
+  records
+}
+
+///|
+fn mgf_compound(record : String) -> String {
+  for line in record.split("\n") {
+    if line.trim().strip_prefix("NAME=") is Some(name) {
+      return name.trim().to_owned()
+    }
+  }
+  ""
+}
+
+///|
+async fn main {
+  let args = @env.args()
+  if args.length() != 2 {
+    println(
+      "Usage: moon run --target native --release validation/runner -- <file.mgf|file.msp>",
+    )
+    @env.exit(2)
+  }
+  let path = args[1]
+  let extension = path.to_lower()
+  let is_mgf = extension.has_suffix(".mgf")
+  if !is_mgf && !extension.has_suffix(".msp") {
+    println("Unsupported file extension for \{path}. Expected .mgf or .msp.")
+    @env.exit(2)
+  }
+  let input = @fs.read_text(path) catch {
+    _ => {
+      println("Cannot read \{path}")
+      @env.exit(1)
+    }
+  }
+  let library : Array[@moonspec.Spectrum] = []
+  let compounds : Array[String] = []
+  let records = split_records(input, is_mgf)
+  let total = records.length()
+  let mut parsed = 0
+  for i, record in records {
+    let result = if is_mgf {
+      @moonspec.parse_mgf(record)
+    } else {
+      @moonspec.parse_msp(record)
+    }
+    match result {
       Ok([spectrum]) => {
         parsed += 1
         if spectrum.precursor_mz() > 0.0 &&
           spectrum.peaks().any(peak => peak.intensity() > 0.0) {
           library.push(spectrum)
+          compounds.push(
+            if is_mgf { mgf_compound(record) } else { spectrum.title() },
+          )
         }
       }
-      Ok(_) => println("Record \{total}: expected one spectrum")
-      Err(error) => println("Record \{total}: \{error}")
+      Ok(_) => println("Record \{i + 1}: expected one spectrum")
+      Err(error) => println("Record \{i + 1}: \{error}")
     }
-    record = StringBuilder()
   }
   if total == 0 {
-    println("No MSP records found")
+    println("No spectrum records found")
     @env.exit(1)
   }
   println(
@@ -100,8 +152,8 @@ async fn main {
   let index = @moonspec.build_index(library)
   let elapsed = @bench.monotonic_clock_end(start)
   println("index_build_us=\{elapsed}")
-  report("brute_force", library, query => {
+  report("brute_force", library, compounds, query => {
     @moonspec.search_library(query, library, top_k=1)
   })
-  report("indexed", library, query => index.search(query, top_k=1))
+  report("indexed", library, compounds, query => index.search(query, top_k=1))
 }
